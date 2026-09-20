@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>The Recipe Box</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500&family=Nunito+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+
+<div class="wrap">
+
+  <div class="topbar">
+    <div class="brand">
+      <div class="brand-mark">🌷</div>
+      <div>
+        <h1 class="display">The Recipe Box</h1>
+        <p>Every recipe, kept neat.</p>
+      </div>
+    </div>
+    <div class="search-box">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      <input id="searchInput" type="text" placeholder="Search recipes or ingredients…">
+    </div>
+    <div class="unit-toggle" role="group" aria-label="Measurement system">
+      <button id="unitUsBtn" class="active">US</button>
+      <button id="unitMetricBtn">Metric</button>
+    </div>
+    <button class="btn-primary" id="openAddBtn">+ New recipe</button>
+  </div>
+
+  <div class="layout">
+    <nav class="tabs-col" id="tabsCol" aria-label="Categories"></nav>
+    <div class="content">
+      <div id="grid" class="grid"></div>
+      <div id="emptyState" class="empty-state hidden">
+        <div class="display">Your box is empty</div>
+        <p>Add your first recipe from a photo, a PDF, or by pasting the text.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ADD RECIPE MODAL -->
+<div class="overlay hidden" id="addOverlay">
+  <div class="modal">
+    <div class="modal-head">
+      <h2 class="display" id="addModalTitle">Add a recipe</h2>
+      <button class="modal-close" id="closeAddBtn">✕</button>
+    </div>
+    <div class="modal-body">
+
+      <div id="sourcePickArea">
+      <div class="seg" id="sourceSeg">
+        <button data-pane="textPane" class="active">Paste text or link</button>
+        <button data-pane="photoPane">Upload a photo</button>
+        <button data-pane="pdfPane">Upload a PDF</button>
+      </div>
+
+      <!-- TEXT PANE -->
+      <div class="pane active" id="textPane">
+        <div class="field">
+          <label for="textInput">Recipe text</label>
+          <textarea id="textInput" placeholder="Paste the ingredients and steps here — from a cookbook, a note, an email, anywhere."></textarea>
+        </div>
+        <div class="field">
+          <label for="sourceUrlInput">Source link (optional)</label>
+          <input type="url" id="sourceUrlInput" placeholder="https://…">
+          <p class="hint">This app can't pull pages in automatically — paste the recipe text above and we'll keep the link as a reference.</p>
+        </div>
+        <div class="field">
+          <label>Photo (optional)</label>
+          <div class="dropzone" id="textDropzone">
+            <input type="file" id="textImageInput" accept="image/*">
+            <span id="textDropzoneLabel">Click to add a photo of the finished dish</span>
+          </div>
+        </div>
+        <button class="btn-primary" id="parseTextBtn" style="width:100%">Organize this recipe</button>
+      </div>
+
+      <!-- PHOTO PANE -->
+      <div class="pane" id="photoPane">
+        <div class="field">
+          <label>Photo</label>
+          <div class="dropzone" id="photoDropzone">
+            <input type="file" id="photoInput" accept="image/*">
+            <span id="photoDropzoneLabel">Click to choose a photo — a recipe card, a cookbook page, or a finished dish</span>
+          </div>
+        </div>
+        <p class="hint">If the photo shows written text, it's transcribed directly. If it's just a photo of food, Claude will guess the dish and offer a starting-point recipe.</p>
+        <button class="btn-primary" id="parsePhotoBtn" style="width:100%">Organize this recipe</button>
+      </div>
+
+      <!-- PDF PANE -->
+      <div class="pane" id="pdfPane">
+        <div class="field">
+          <label>PDF file</label>
+          <div class="dropzone" id="pdfDropzone">
+            <input type="file" id="pdfInput" accept="application/pdf">
+            <span id="pdfDropzoneLabel">Click to choose a PDF</span>
+          </div>
+        </div>
+        <p class="hint">The first page becomes the recipe's photo automatically.</p>
+        <button class="btn-primary" id="parsePdfBtn" style="width:100%">Organize this recipe</button>
+      </div>
+
+      <div id="parseStatus"></div>
+      </div>
+
+      <!-- PREVIEW / EDIT FORM (shown after parsing) -->
+      <div id="previewForm" class="hidden">
+        <hr style="border:none; border-top:1.5px solid var(--rose-line); margin:20px 0;">
+        <div class="field">
+          <label for="pTitle">Title</label>
+          <input type="text" id="pTitle">
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:12px;">
+          <div class="field">
+            <label for="pCategory">Category</label>
+            <select id="pCategory"></select>
+          </div>
+          <div class="field">
+            <label for="pServings">Servings</label>
+            <input type="text" id="pServings" placeholder="4">
+          </div>
+          <div class="field">
+            <label for="pTime">Total time</label>
+            <input type="text" id="pTime" placeholder="30 min">
+          </div>
+        </div>
+
+        <div class="field">
+          <label>Ingredients</label>
+          <div id="ingRows"></div>
+          <button type="button" class="small-add" id="addIngRowBtn">+ Add ingredient</button>
+        </div>
+
+        <div class="field">
+          <label>Steps</label>
+          <div id="stepRows"></div>
+          <button type="button" class="small-add" id="addStepRowBtn">+ Add step</button>
+        </div>
+
+        <div class="field">
+          <label for="pNotes">Notes (optional)</label>
+          <textarea id="pNotes" style="min-height:60px;"></textarea>
+        </div>
+
+        <div class="modal-actions">
+          <button class="btn-ghost" id="cancelPreviewBtn">Start over</button>
+          <button class="btn-primary" id="saveRecipeBtn">Save to box</button>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<!-- DETAIL MODAL -->
+<div class="overlay hidden" id="detailOverlay">
+  <div class="modal" id="detailModalInner"></div>
+</div>
+
+<!-- pdf.js -->
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" crossorigin="anonymous"></script>
+<script src="/app.js"></script>
+</body>
+</html>

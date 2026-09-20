@@ -1,0 +1,716 @@
+(function(){
+"use strict";
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+
+const DEFAULT_CATEGORIES = ["Breakfast","Lunch","Dinner","Dessert","Baking","Snack","Drink","Appetizer","Other"];
+const CAT_COLORS = {
+  Breakfast:{bg:"var(--butter)", ink:"var(--butter-ink)"},
+  Lunch:{bg:"var(--sage)", ink:"var(--sage-ink)"},
+  Dinner:{bg:"var(--lav)", ink:"var(--lav-ink)"},
+  Dessert:{bg:"var(--rose)", ink:"#fff"},
+  Baking:{bg:"var(--peach)", ink:"var(--peach-ink)"},
+  Snack:{bg:"var(--sage)", ink:"var(--sage-ink)"},
+  Drink:{bg:"var(--lav)", ink:"var(--lav-ink)"},
+  Appetizer:{bg:"var(--peach)", ink:"var(--peach-ink)"},
+  Other:{bg:"var(--rose-line)", ink:"var(--ink-soft)"}
+};
+function colorFor(cat){ return CAT_COLORS[cat] || CAT_COLORS.Other; }
+
+const UNIT_LABEL = {cup:"cup",tbsp:"tbsp",tsp:"tsp",fl_oz:"fl oz",oz:"oz",lb:"lb",g:"g",kg:"kg",ml:"ml",l:"L",pinch:"pinch",count:""};
+
+let recipes = [];
+let categories = DEFAULT_CATEGORIES.slice();
+let activeCategory = "All";
+let searchTerm = "";
+let unitSystem = "us";
+let editingRecipeId = null;
+let pendingImageBlob = null; // photo/thumbnail chosen during the "add" flow, attached on save
+
+// ---------- Boot ----------
+async function boot(){
+  try{
+    const status = await fetchJson("/api/status");
+    if(!status.ollamaReachable){
+      showBanner(`Can't reach Ollama at the configured URL — make sure "ollama serve" is running, then reload.`);
+    } else if(!status.visionModel){
+      showBanner(`No vision model set for photo uploads — set OLLAMA_VISION_MODEL in .env if you want the "Upload a photo" pane to work.`);
+    }
+  }catch(e){ /* server not reachable yet — ignore, other calls will surface it */ }
+  await loadCategories();
+  await loadRecipes();
+}
+
+function showBanner(msg){
+  const banner = document.createElement("div");
+  banner.style.cssText = "background:var(--butter); color:var(--butter-ink); padding:10px 20px; text-align:center; font-size:13.5px; font-weight:700;";
+  banner.textContent = msg;
+  document.body.prepend(banner);
+}
+
+async function fetchJson(url, opts){
+  const res = await fetch(url, opts);
+  let data = null;
+  try{ data = await res.json(); }catch(e){ /* no body */ }
+  if(!res.ok){
+    const err = new Error((data && data.error) || ("Request failed (" + res.status + ")"));
+    err.code = data && data.code;
+    throw err;
+  }
+  return data;
+}
+
+async function loadCategories(){
+  try{
+    const data = await fetchJson("/api/categories");
+    categories = (data && Array.isArray(data.list) && data.list.length) ? data.list : DEFAULT_CATEGORIES.slice();
+  }catch(e){ categories = DEFAULT_CATEGORIES.slice(); }
+  renderTabs();
+  fillCategorySelect();
+}
+async function saveCategoryList(list){
+  categories = list;
+  await fetchJson("/api/categories", {
+    method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({list})
+  });
+  renderTabs();
+  fillCategorySelect();
+}
+
+async function loadRecipes(){
+  try{
+    recipes = await fetchJson("/api/recipes");
+  }catch(e){
+    recipes = [];
+    document.getElementById("emptyState").innerHTML =
+      '<div class="display">Can\'t reach the server</div><p>Make sure the app is running (npm start) and reload this page.</p>';
+    document.getElementById("emptyState").classList.remove("hidden");
+  }
+  renderTabs();
+  renderGrid();
+}
+
+// ---------- Tabs / categories ----------
+function renderTabs(){
+  const col = document.getElementById("tabsCol");
+  const counts = {};
+  recipes.forEach(r=>{ counts[r.category] = (counts[r.category]||0)+1; });
+  let html = "";
+  html += tabHtml("All", recipes.length);
+  categories.forEach(c=>{ html += tabHtml(c, counts[c]||0); });
+  col.innerHTML = html;
+  col.querySelectorAll(".tab-item").forEach(el=>{
+    el.addEventListener("click", ()=>{ activeCategory = el.dataset.cat; renderTabs(); renderGrid(); });
+  });
+  col.querySelectorAll(".tab-delete").forEach(el=>{
+    el.addEventListener("click", (e)=>{ e.stopPropagation(); deleteCategory(el.dataset.cat); });
+  });
+  const addBtn = document.createElement("button");
+  addBtn.className = "tab-add";
+  addBtn.textContent = "+ Add category";
+  addBtn.addEventListener("click", addCategory);
+  col.appendChild(addBtn);
+}
+function tabHtml(name, count){
+  const active = activeCategory === name ? "active" : "";
+  const canDelete = name !== "Other" && name !== "All";
+  const delBtn = canDelete ? `<button type="button" class="tab-delete" data-cat="${escapeAttr(name)}" title="Delete category">✕</button>` : "";
+  return `<div class="tab-item ${active}" data-cat="${escapeAttr(name)}"><span>${escapeHtml(name)}</span><span style="display:flex;align-items:center;gap:6px;"><span class="tab-count">${count}</span>${delBtn}</span></div>`;
+}
+async function addCategory(){
+  const name = prompt("New category name (e.g. \"Sunday Roasts\", \"Kids' lunches\")");
+  if(!name) return;
+  const trimmed = name.trim();
+  if(!trimmed || categories.includes(trimmed)) return;
+  try{ await saveCategoryList(categories.concat(trimmed)); }
+  catch(e){ alert("Couldn't save that category — try again."); }
+}
+async function deleteCategory(name){
+  if(name === "Other"){ alert('"Other" can\'t be deleted — it\'s the fallback for uncategorized recipes.'); return; }
+  const count = recipes.filter(r=>r.category===name).length;
+  const warn = count > 0
+    ? `Delete "${name}"? ${count} recipe${count===1?"":"s"} in it will move to "Other".`
+    : `Delete "${name}"?`;
+  if(!confirm(warn)) return;
+  try{
+    if(count > 0){
+      const affected = recipes.filter(r=>r.category===name);
+      for(const r of affected){
+        const fd = new FormData();
+        fd.append("category", "Other");
+        await fetchJson("/api/recipes/" + r.id, {method:"PUT", body: fd});
+        r.category = "Other";
+      }
+    }
+    await saveCategoryList(categories.filter(c=>c!==name));
+    if(activeCategory === name) activeCategory = "All";
+    renderTabs(); renderGrid();
+  }catch(e){ alert("Couldn't delete that category — try again."); }
+}
+function fillCategorySelect(){
+  const sel = document.getElementById("pCategory");
+  if(!sel) return;
+  const current = sel.value;
+  sel.innerHTML = categories.map(c=>`<option value="${escapeAttr(c)}">${escapeHtml(c)}</option>`).join("");
+  if(current) sel.value = current;
+}
+
+// ---------- Grid ----------
+function renderGrid(){
+  const grid = document.getElementById("grid");
+  const empty = document.getElementById("emptyState");
+  let list = recipes;
+  if(activeCategory !== "All") list = list.filter(r=>r.category === activeCategory);
+  if(searchTerm.trim()){
+    const q = searchTerm.trim().toLowerCase();
+    list = list.filter(r=>{
+      if((r.title||"").toLowerCase().includes(q)) return true;
+      return (r.ingredients||[]).some(ing=>(ing.name||"").toLowerCase().includes(q) || (ing.raw||"").toLowerCase().includes(q));
+    });
+  }
+  if(list.length === 0){
+    grid.innerHTML = "";
+    empty.classList.remove("hidden");
+    empty.querySelector(".display").textContent = recipes.length===0 ? "Your box is empty" : "No recipes match";
+    empty.querySelector("p").textContent = recipes.length===0 ? "Add your first recipe from a photo, a PDF, or by pasting the text." : "Try a different category or search term.";
+    return;
+  }
+  empty.classList.add("hidden");
+  grid.innerHTML = list.map(cardHtml).join("");
+  grid.querySelectorAll(".recipe-card").forEach(el=>{
+    el.addEventListener("click", ()=>openDetail(el.dataset.id));
+  });
+}
+function cardHtml(r){
+  const col = colorFor(r.category);
+  const img = r.imageUrl
+    ? `<img class="recipe-thumb" src="${escapeAttr(r.imageUrl)}" alt="">`
+    : `<div class="recipe-thumb-fallback">🍽️</div>`;
+  const metaBits = [];
+  if(r.servings) metaBits.push(r.servings + (isNaN(parseInt(r.servings)) ? "" : " servings"));
+  if(r.totalTime) metaBits.push(r.totalTime);
+  return `<div class="recipe-card" data-id="${escapeAttr(r.id)}">
+    ${img}
+    <div class="recipe-body">
+      <span class="recipe-cat" style="background:${col.bg}; color:${col.ink}">${escapeHtml(r.category||"Other")}</span>
+      <h3 class="recipe-title">${escapeHtml(r.title||"Untitled recipe")}</h3>
+      <div class="recipe-meta">${escapeHtml(metaBits.join(" · "))}</div>
+    </div>
+  </div>`;
+}
+
+document.getElementById("searchInput").addEventListener("input", e=>{
+  searchTerm = e.target.value; renderGrid();
+});
+document.getElementById("unitUsBtn").addEventListener("click", ()=>setUnitSystem("us"));
+document.getElementById("unitMetricBtn").addEventListener("click", ()=>setUnitSystem("metric"));
+function setUnitSystem(sys){
+  unitSystem = sys;
+  document.getElementById("unitUsBtn").classList.toggle("active", sys==="us");
+  document.getElementById("unitMetricBtn").classList.toggle("active", sys==="metric");
+  const open = document.getElementById("detailOverlay");
+  if(!open.classList.contains("hidden") && open.dataset.recipeId){
+    openDetail(open.dataset.recipeId);
+  }
+}
+
+// ---------- Unit conversion ----------
+const ML_PER = {cup:236.588, tbsp:14.7868, tsp:4.92892, fl_oz:29.5735, ml:1, l:1000};
+const G_PER = {oz:28.3495, lb:453.592, g:1, kg:1000};
+function isVolume(u){ return u in ML_PER; }
+function isWeight(u){ return u in G_PER; }
+function convert(qty, unit, target){
+  if(qty == null || !unit) return {qty, unit};
+  if(target === "us"){
+    if(isVolume(unit)){
+      const ml = qty * ML_PER[unit];
+      if(ml >= 177) return {qty: round(ml/236.588), unit:"cup"};
+      if(ml >= 14) return {qty: round(ml/14.7868), unit:"tbsp"};
+      return {qty: round(ml/4.92892), unit:"tsp"};
+    }
+    if(isWeight(unit)){
+      const g = qty * G_PER[unit];
+      if(g >= 453.592*0.5) return {qty: round(g/453.592), unit:"lb"};
+      return {qty: round(g/28.3495), unit:"oz"};
+    }
+  } else if(target === "metric"){
+    if(isVolume(unit)){
+      const ml = qty * ML_PER[unit];
+      if(ml >= 1000) return {qty: round(ml/1000), unit:"l"};
+      return {qty: round(ml), unit:"ml"};
+    }
+    if(isWeight(unit)){
+      const g = qty * G_PER[unit];
+      if(g >= 1000) return {qty: round(g/1000), unit:"kg"};
+      return {qty: round(g), unit:"g"};
+    }
+  }
+  return {qty: round(qty), unit};
+}
+function round(n){ if(n >= 10) return Math.round(n*10)/10; return Math.round(n*100)/100; }
+function formatQty(n){
+  if(n == null) return "";
+  if(Number.isInteger(n)) return String(n);
+  const fracs = [[0.25,"¼"],[0.5,"½"],[0.75,"¾"],[0.33,"⅓"],[0.67,"⅔"]];
+  const whole = Math.floor(n);
+  const rem = n - whole;
+  for(const [val,sym] of fracs){
+    if(Math.abs(rem-val) < 0.03) return (whole>0?whole+" ":"")+sym;
+  }
+  return String(Math.round(n*100)/100);
+}
+function convertTempText(text, target){
+  if(!text) return text;
+  if(target === "metric"){
+    return text.replace(/(\d{2,3})\s?°?\s?F\b/g, (m,num)=>{ const c = Math.round((parseInt(num)-32)*5/9); return c+"°C"; });
+  }
+  return text.replace(/(\d{2,3})\s?°?\s?C\b/g, (m,num)=>{ const f = Math.round(parseInt(num)*9/5+32); return f+"°F"; });
+}
+
+// ---------- Add modal ----------
+document.getElementById("openAddBtn").addEventListener("click", ()=>{
+  resetAddModal();
+  document.getElementById("addOverlay").classList.remove("hidden");
+});
+document.getElementById("closeAddBtn").addEventListener("click", ()=>{
+  document.getElementById("addOverlay").classList.add("hidden");
+});
+document.getElementById("sourceSeg").addEventListener("click", (e)=>{
+  const btn = e.target.closest("button");
+  if(!btn) return;
+  document.querySelectorAll("#sourceSeg button").forEach(b=>b.classList.remove("active"));
+  btn.classList.add("active");
+  document.querySelectorAll(".pane").forEach(p=>p.classList.remove("active"));
+  document.getElementById(btn.dataset.pane).classList.add("active");
+  document.getElementById("parseStatus").innerHTML = "";
+  document.getElementById("previewForm").classList.add("hidden");
+});
+function resetAddModal(){
+  document.getElementById("textInput").value = "";
+  document.getElementById("sourceUrlInput").value = "";
+  document.getElementById("textImageInput").value = "";
+  document.getElementById("textDropzoneLabel").textContent = "Click to add a photo of the finished dish";
+  document.getElementById("photoInput").value = "";
+  document.getElementById("photoDropzoneLabel").textContent = "Click to choose a photo — a recipe card, a cookbook page, or a finished dish";
+  document.getElementById("pdfInput").value = "";
+  document.getElementById("pdfDropzoneLabel").textContent = "Click to choose a PDF";
+  document.getElementById("parseStatus").innerHTML = "";
+  document.getElementById("previewForm").classList.add("hidden");
+  document.querySelectorAll(".pane").forEach((p,i)=>p.classList.toggle("active", i===0));
+  document.querySelectorAll("#sourceSeg button").forEach((b,i)=>b.classList.toggle("active", i===0));
+  document.getElementById("sourcePickArea").classList.remove("hidden");
+  document.getElementById("addModalTitle").textContent = "Add a recipe";
+  document.getElementById("saveRecipeBtn").textContent = "Save to box";
+  document.getElementById("cancelPreviewBtn").textContent = "Start over";
+  pendingImageBlob = null;
+  editingRecipeId = null;
+  fillCategorySelect();
+}
+function startEditRecipe(id){
+  const r = recipes.find(x=>x.id===id);
+  if(!r) return;
+  closeDetail();
+  resetAddModal();
+  editingRecipeId = id;
+  document.getElementById("sourcePickArea").classList.add("hidden");
+  document.getElementById("addModalTitle").textContent = "Edit recipe";
+  document.getElementById("saveRecipeBtn").textContent = "Save changes";
+  document.getElementById("cancelPreviewBtn").textContent = "Cancel";
+  document.getElementById("sourceUrlInput").value = r.sourceUrl || "";
+  showPreview(normalizeRecipe(r));
+  document.getElementById("addOverlay").classList.remove("hidden");
+}
+
+function wireDropzone(zoneId, inputId, labelId){
+  const zone = document.getElementById(zoneId);
+  const input = document.getElementById(inputId);
+  zone.addEventListener("click", ()=>input.click());
+  input.addEventListener("change", ()=>{
+    if(input.files && input.files[0]){
+      document.getElementById(labelId).textContent = input.files[0].name;
+      zone.classList.add("has-file");
+    }
+  });
+}
+wireDropzone("textDropzone","textImageInput","textDropzoneLabel");
+wireDropzone("photoDropzone","photoInput","photoDropzoneLabel");
+wireDropzone("pdfDropzone","pdfInput","pdfDropzoneLabel");
+
+function setStatus(html){ document.getElementById("parseStatus").innerHTML = html; }
+function statusLoading(msg){ setStatus(`<div class="status-line"><div class="spinner"></div>${escapeHtml(msg)}</div>`); }
+function statusError(msg){ setStatus(`<div class="error-line">${escapeHtml(msg)}</div>`); }
+
+// ---------- PDF text + thumbnail extraction ----------
+async function extractPdf(file){
+  const buf = await file.arrayBuffer();
+  const pdf = await pdfjsLib.getDocument({data: buf}).promise;
+  let text = "";
+  const pageCount = Math.min(pdf.numPages, 5);
+  for(let i=1;i<=pageCount;i++){
+    const page = await pdf.getPage(i);
+    const content = await page.getTextContent();
+    text += content.items.map(it=>it.str).join(" ") + "\n";
+  }
+  const page1 = await pdf.getPage(1);
+  const viewport = page1.getViewport({scale: 1.0});
+  const targetWidth = 500;
+  const scale = targetWidth / viewport.width;
+  const scaledViewport = page1.getViewport({scale});
+  const canvas = document.createElement("canvas");
+  canvas.width = scaledViewport.width;
+  canvas.height = scaledViewport.height;
+  const ctx = canvas.getContext("2d");
+  await page1.render({canvasContext: ctx, viewport: scaledViewport}).promise;
+  const blob = await new Promise(res=>canvas.toBlob(res, "image/jpeg", 0.72));
+  return {text: text.trim(), thumbBlob: blob};
+}
+
+// ---------- Parse flows ----------
+document.getElementById("parseTextBtn").addEventListener("click", async ()=>{
+  const text = document.getElementById("textInput").value.trim();
+  if(!text){ statusError("Paste some recipe text first."); return; }
+  const file = document.getElementById("textImageInput").files[0] || null;
+  pendingImageBlob = file;
+  statusLoading("Organizing your recipe…");
+  try{
+    const data = await fetchJson("/api/ai/parse-text", {
+      method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({text})
+    });
+    showPreview(normalizeRecipe(data));
+    setStatus("");
+  }catch(e){ statusError(aiErrorMessage(e)); }
+});
+
+document.getElementById("parsePhotoBtn").addEventListener("click", async ()=>{
+  const file = document.getElementById("photoInput").files[0];
+  if(!file){ statusError("Choose a photo first."); return; }
+  statusLoading("Looking at the photo…");
+  try{
+    const fd = new FormData();
+    fd.append("image", file);
+    const data = await fetchJson("/api/ai/parse-image", {method:"POST", body: fd});
+    if(data && data.noRecipeFound){
+      renderDishGuess(data, file);
+      return;
+    }
+    pendingImageBlob = file;
+    showPreview(normalizeRecipe(data));
+    setStatus("");
+  }catch(e){ statusError(aiErrorMessage(e)); }
+});
+
+function renderDishGuess(data, originalFile){
+  const q = encodeURIComponent((data.suggestedSearch || data.dishGuess || "") + " recipe");
+  setStatus(`<div class="status-line" style="flex-direction:column; align-items:flex-start; gap:10px;">
+    <div>No recipe text found in that photo — looks like <strong>${escapeHtml(data.dishGuess||"a dish")}</strong>.</div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <a class="btn-ghost" href="https://www.google.com/search?q=${q}" target="_blank" rel="noopener">Search the web →</a>
+      <button class="btn-ghost" id="genAiRecipeBtn" type="button">Generate a starting-point recipe</button>
+    </div>
+  </div>`);
+  const btn = document.getElementById("genAiRecipeBtn");
+  if(btn) btn.addEventListener("click", async ()=>{
+    statusLoading("Drafting a starting-point recipe…");
+    try{
+      const recipe = await fetchJson("/api/ai/dish-recipe", {
+        method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({dishName: data.dishGuess||"the dish"})
+      });
+      pendingImageBlob = originalFile;
+      showPreview(normalizeRecipe(recipe));
+      setStatus("");
+    }catch(e){ statusError(aiErrorMessage(e)); }
+  });
+}
+
+document.getElementById("parsePdfBtn").addEventListener("click", async ()=>{
+  const file = document.getElementById("pdfInput").files[0];
+  if(!file){ statusError("Choose a PDF first."); return; }
+  statusLoading("Reading the PDF…");
+  try{
+    const {text, thumbBlob} = await extractPdf(file);
+    if(!text || text.length < 20){
+      statusError("Couldn't find readable text in that PDF — try pasting the recipe text instead.");
+      return;
+    }
+    pendingImageBlob = thumbBlob;
+    statusLoading("Organizing the recipe…");
+    const data = await fetchJson("/api/ai/parse-text", {
+      method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({text})
+    });
+    showPreview(normalizeRecipe(data));
+    setStatus("");
+  }catch(e){ statusError(aiErrorMessage(e) || "Couldn't read that PDF. Try a different file, or paste the text instead."); }
+});
+
+function aiErrorMessage(e){
+  if(e && (e.code === "no_vision_model" || e.code === "ollama_unreachable")) return e.message;
+  return (e && e.message) ? e.message : "Something went wrong — try again.";
+}
+
+// ---------- Normalize + preview form ----------
+function normalizeRecipe(data){
+  data = data || {};
+  const ingredients = Array.isArray(data.ingredients) ? data.ingredients.map(i=>({
+    quantity: (typeof i.quantity === "number") ? i.quantity : null,
+    unit: UNIT_LABEL.hasOwnProperty(i.unit) ? i.unit : null,
+    name: String(i.name||"").trim(),
+    raw: String(i.raw||i.name||"").trim()
+  })) : [];
+  const instructions = Array.isArray(data.instructions) ? data.instructions.map(s=>String(s).trim()).filter(Boolean) : [];
+  return {
+    title: String(data.title||"").trim() || "Untitled recipe",
+    servings: String(data.servings||"").trim(),
+    totalTime: String(data.totalTime||"").trim(),
+    category: categories.includes(data.category) ? data.category : (DEFAULT_CATEGORIES.includes(data.category) ? data.category : "Other"),
+    ingredients: ingredients.length ? ingredients : [{quantity:null, unit:null, name:"", raw:""}],
+    instructions: instructions.length ? instructions : [""],
+    notes: String(data.notes||"").trim()
+  };
+}
+
+function showPreview(recipe){
+  fillCategorySelect();
+  document.getElementById("pTitle").value = recipe.title;
+  document.getElementById("pCategory").value = recipe.category;
+  document.getElementById("pServings").value = recipe.servings;
+  document.getElementById("pTime").value = recipe.totalTime;
+  document.getElementById("pNotes").value = recipe.notes;
+  renderIngRows(recipe.ingredients);
+  renderStepRows(recipe.instructions);
+  document.getElementById("previewForm").classList.remove("hidden");
+  document.getElementById("previewForm").scrollIntoView({behavior:"smooth", block:"nearest"});
+}
+function renderIngRows(list){
+  const wrap = document.getElementById("ingRows");
+  wrap.innerHTML = "";
+  list.forEach(ing=>addIngRow(ing));
+}
+function addIngRow(ing){
+  ing = ing || {quantity:null, unit:null, name:"", raw:""};
+  const row = document.createElement("div");
+  row.className = "ing-row";
+  const unitOptions = ["", "cup","tbsp","tsp","fl_oz","oz","lb","g","kg","ml","l","pinch","count"]
+    .map(u=>`<option value="${u}" ${u===(ing.unit||"")?"selected":""}>${u===""?"—":UNIT_LABEL[u]||u}</option>`).join("");
+  row.innerHTML = `
+    <input type="text" class="ing-qty-input" value="${ing.quantity!=null?ing.quantity:""}" placeholder="qty">
+    <select class="ing-unit-input">${unitOptions}</select>
+    <input type="text" class="ing-name-input" value="${escapeAttr(ing.raw || ing.name || "")}" placeholder="ingredient">
+    <button type="button" class="ing-remove" title="Remove">✕</button>
+  `;
+  row.querySelector(".ing-remove").addEventListener("click", ()=>row.remove());
+  document.getElementById("ingRows").appendChild(row);
+}
+document.getElementById("addIngRowBtn").addEventListener("click", ()=>addIngRow());
+
+function renderStepRows(list){
+  const wrap = document.getElementById("stepRows");
+  wrap.innerHTML = "";
+  list.forEach(s=>addStepRow(s));
+}
+function addStepRow(text){
+  const wrap = document.getElementById("stepRows");
+  const row = document.createElement("div");
+  row.className = "step-row";
+  const num = wrap.children.length + 1;
+  row.innerHTML = `<div class="step-num">${num}</div><textarea>${escapeHtml(text||"")}</textarea>`;
+  wrap.appendChild(row);
+  renumberSteps();
+}
+function renumberSteps(){
+  document.querySelectorAll("#stepRows .step-row").forEach((row,i)=>{ row.querySelector(".step-num").textContent = i+1; });
+}
+document.getElementById("addStepRowBtn").addEventListener("click", ()=>addStepRow(""));
+
+document.getElementById("cancelPreviewBtn").addEventListener("click", ()=>{
+  if(editingRecipeId){
+    document.getElementById("addOverlay").classList.add("hidden");
+    editingRecipeId = null;
+    return;
+  }
+  document.getElementById("previewForm").classList.add("hidden");
+  pendingImageBlob = null;
+});
+
+document.getElementById("saveRecipeBtn").addEventListener("click", saveRecipe);
+
+function buildFormData(){
+  const ingredients = Array.from(document.querySelectorAll("#ingRows .ing-row")).map(row=>{
+    const qtyRaw = row.querySelector(".ing-qty-input").value.trim();
+    const unit = row.querySelector(".ing-unit-input").value || null;
+    const raw = row.querySelector(".ing-name-input").value.trim();
+    const qty = qtyRaw === "" ? null : parseFloat(qtyRaw);
+    return {quantity: isNaN(qty)?null:qty, unit, raw, name: raw};
+  }).filter(i=>i.raw);
+  const instructions = Array.from(document.querySelectorAll("#stepRows textarea")).map(t=>t.value.trim()).filter(Boolean);
+
+  const fd = new FormData();
+  fd.append("title", document.getElementById("pTitle").value.trim() || "Untitled recipe");
+  fd.append("category", document.getElementById("pCategory").value || "Other");
+  fd.append("servings", document.getElementById("pServings").value.trim());
+  fd.append("totalTime", document.getElementById("pTime").value.trim());
+  fd.append("ingredients", JSON.stringify(ingredients));
+  fd.append("instructions", JSON.stringify(instructions));
+  fd.append("notes", document.getElementById("pNotes").value.trim());
+  fd.append("sourceUrl", document.getElementById("sourceUrlInput").value.trim());
+  return fd;
+}
+
+async function saveRecipe(){
+  const btn = document.getElementById("saveRecipeBtn");
+  btn.disabled = true; btn.textContent = "Saving…";
+  try{
+    const fd = buildFormData();
+    if(pendingImageBlob) fd.append("photo", pendingImageBlob, pendingImageBlob.name || "photo.jpg");
+
+    if(editingRecipeId){
+      const updated = await fetchJson("/api/recipes/" + editingRecipeId, {method:"PUT", body: fd});
+      const idx = recipes.findIndex(x=>x.id===editingRecipeId);
+      if(idx !== -1) recipes[idx] = updated;
+    } else {
+      const created = await fetchJson("/api/recipes", {method:"POST", body: fd});
+      recipes.unshift(created);
+    }
+    document.getElementById("addOverlay").classList.add("hidden");
+    editingRecipeId = null;
+    renderTabs(); renderGrid();
+  }catch(e){
+    statusError("Couldn't save that recipe — try again.");
+  }finally{
+    btn.disabled = false; btn.textContent = "Save to box";
+  }
+}
+
+// ---------- Detail view ----------
+function openDetail(id){
+  const r = recipes.find(x=>x.id===id);
+  if(!r) return;
+  const overlay = document.getElementById("detailOverlay");
+  overlay.dataset.recipeId = id;
+  const col = colorFor(r.category);
+  const hero = r.imageUrl
+    ? `<div style="position:relative;">
+         <img class="detail-hero" src="${escapeAttr(r.imageUrl)}" alt="">
+         <button type="button" class="icon-btn" id="changePhotoBtn" title="Change photo" style="position:absolute; top:12px; right:12px; background:rgba(255,255,255,0.85);">📷</button>
+       </div>`
+    : `<div class="detail-hero-fallback" id="addPhotoZone" style="cursor:pointer; flex-direction:column; gap:8px;" title="Add a photo">
+         <span style="font-size:38px;">🍽️</span>
+         <span style="font-size:13px; font-weight:700; color:var(--peach-ink);">+ Add a photo</span>
+       </div>`;
+
+  const ingHtml = (r.ingredients||[]).map(ing=>{
+    let qtyLabel = "";
+    if(ing.quantity != null && ing.unit){
+      const conv = convert(ing.quantity, ing.unit, unitSystem);
+      qtyLabel = formatQty(conv.qty) + (UNIT_LABEL[conv.unit] ? " " + UNIT_LABEL[conv.unit] : "");
+    } else if(ing.quantity != null){
+      qtyLabel = formatQty(ing.quantity);
+    }
+    const name = ing.name && ing.name !== ing.raw ? ing.name : (ing.raw||"").replace(/^[\d./\s]+(cup|tbsp|tsp|oz|lb|g|kg|ml|l)?s?\b/i,"").trim() || ing.raw;
+    return `<li><span class="ing-qty">${escapeHtml(qtyLabel)}</span><span>${escapeHtml(name || ing.raw || "")}</span></li>`;
+  }).join("");
+
+  const stepsHtml = (r.instructions||[]).map((s,i)=>`<li><span class="step-badge">${i+1}</span><span>${escapeHtml(convertTempText(s, unitSystem))}</span></li>`).join("");
+
+  const metaBits = [];
+  if(r.servings) metaBits.push(`${r.servings} servings`);
+  if(r.totalTime) metaBits.push(r.totalTime);
+
+  document.getElementById("detailModalInner").innerHTML = `
+    ${hero}
+    <input type="file" id="detailPhotoInput" accept="image/*" style="display:none">
+    <div class="modal-body">
+      <div class="detail-top-row">
+        <div>
+          <div class="detail-tags"><span class="pill" style="background:${col.bg};color:${col.ink}">${escapeHtml(r.category||"Other")}</span></div>
+          <h2 class="display" style="font-size:26px; margin:4px 0 0;">${escapeHtml(r.title||"Untitled recipe")}</h2>
+          ${metaBits.length ? `<div class="detail-meta-row">${metaBits.map(escapeHtml).join(" · ")}</div>` : ""}
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button class="icon-btn" id="editRecipeBtn" title="Edit">✏️</button>
+          <button class="icon-btn" id="deleteRecipeBtn" title="Delete">🗑</button>
+          <button class="modal-close" id="closeDetailBtn">✕</button>
+        </div>
+      </div>
+
+      <div class="detail-section">
+        <h3>Ingredients</h3>
+        <ul class="ing-list">${ingHtml}</ul>
+      </div>
+
+      <div class="detail-section">
+        <h3>Steps</h3>
+        <ol class="steps-list">${stepsHtml}</ol>
+      </div>
+
+      ${r.notes ? `<div class="detail-section"><h3>Notes</h3><div class="notes-box">${escapeHtml(r.notes)}</div></div>` : ""}
+      ${r.sourceUrl ? `<div class="detail-section"><a class="source-link" href="${escapeAttr(r.sourceUrl)}" target="_blank" rel="noopener">View original source →</a></div>` : ""}
+    </div>
+  `;
+  document.getElementById("closeDetailBtn").addEventListener("click", closeDetail);
+  document.getElementById("deleteRecipeBtn").addEventListener("click", ()=>deleteRecipe(id));
+  document.getElementById("editRecipeBtn").addEventListener("click", ()=>startEditRecipe(id));
+  const photoInput = document.getElementById("detailPhotoInput");
+  const addZone = document.getElementById("addPhotoZone");
+  const changeBtn = document.getElementById("changePhotoBtn");
+  if(addZone) addZone.addEventListener("click", ()=>photoInput.click());
+  if(changeBtn) changeBtn.addEventListener("click", ()=>photoInput.click());
+  photoInput.addEventListener("change", ()=>{
+    if(photoInput.files && photoInput.files[0]) attachPhotoToRecipe(id, photoInput.files[0]);
+  });
+  overlay.classList.remove("hidden");
+}
+async function attachPhotoToRecipe(id, file){
+  const zone = document.getElementById("addPhotoZone");
+  const changeBtn = document.getElementById("changePhotoBtn");
+  if(zone) zone.innerHTML = `<span style="font-size:13px; font-weight:700; color:var(--peach-ink);">Uploading…</span>`;
+  if(changeBtn) changeBtn.disabled = true;
+  try{
+    const fd = new FormData();
+    fd.append("photo", file);
+    const updated = await fetchJson("/api/recipes/" + id, {method:"PUT", body: fd});
+    const idx = recipes.findIndex(x=>x.id===id);
+    if(idx !== -1) recipes[idx] = updated;
+    renderGrid();
+    openDetail(id);
+  }catch(e){
+    alert("Couldn't upload that photo — try again.");
+    openDetail(id);
+  }
+}
+function closeDetail(){
+  document.getElementById("detailOverlay").classList.add("hidden");
+  document.getElementById("detailOverlay").dataset.recipeId = "";
+}
+async function deleteRecipe(id){
+  if(!confirm("Remove this recipe from your box?")) return;
+  try{
+    await fetchJson("/api/recipes/" + id, {method:"DELETE"});
+    recipes = recipes.filter(r=>r.id!==id);
+    closeDetail();
+    renderTabs(); renderGrid();
+  }catch(e){ alert("Couldn't delete that recipe — try again."); }
+}
+
+document.getElementById("addOverlay").addEventListener("click", e=>{
+  if(e.target.id === "addOverlay") document.getElementById("addOverlay").classList.add("hidden");
+});
+document.getElementById("detailOverlay").addEventListener("click", e=>{
+  if(e.target.id === "detailOverlay") closeDetail();
+});
+document.addEventListener("keydown", e=>{
+  if(e.key === "Escape"){
+    document.getElementById("addOverlay").classList.add("hidden");
+    closeDetail();
+  }
+});
+
+// ---------- helpers ----------
+function escapeHtml(s){
+  return String(s==null?"":s).replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+function escapeAttr(s){ return escapeHtml(s); }
+
+boot();
+})();
