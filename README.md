@@ -5,6 +5,8 @@ stored as plain files in `Documents\Recipes` (or wherever you point it), and
 recipe parsing is done by a model running locally in **Ollama** — nothing
 leaves your computer.
 
+This repo lives at https://github.com/bella-breaux/Recipe-App.
+
 ## 1. Prerequisites
 
 - [Node.js](https://nodejs.org) 18 or later
@@ -21,7 +23,7 @@ leaves your computer.
 > `ollama pull llava:7b`, and set `OLLAMA_VISION_MODEL` in `.env` (below).
 > Pasting text and uploading PDFs work fine with a text-only model.
 
-## 2. Install & configure
+## 2. Install & configure (first time only)
 
 ```
 npm install
@@ -34,47 +36,57 @@ Open `.env` and set `OLLAMA_MODEL` to match what you actually pulled (and
 
 ## 3. Run it
 
-Make sure Ollama is running (`ollama serve`, or just have the Ollama app open),
-then:
+### Option A — double-click launcher (easiest)
+
+Make sure Ollama is running, then just double-click **`start-recipe-box.bat`**
+in this folder. The first time, it installs dependencies for you; every time,
+it starts the server and opens **http://localhost:3000** in your browser
+automatically. Leave its console window open while you use the app — closing
+it stops the server.
+
+### Option B — from a terminal
 
 ```
 npm start
 ```
+then open **http://localhost:3000** yourself.
 
-Open **http://localhost:3000** in your browser. Your recipes will be saved to
-`Documents\Recipes` on your machine (a `data/` folder for the recipe files, an
-`images/` folder for photos, and `categories.json` for your category list) —
-back that folder up or sync it however you like, since it's just plain files.
+Either way, your recipes are saved to `Documents\Recipes` on your machine (a
+`data/` folder for the recipe files, an `images/` folder for photos, and
+`categories.json` for your category list) — back that folder up or sync it
+however you like, since it's just plain files.
 
-## 4. Publishing this to your own GitHub repo
+## 4. Turning it into a real `.exe`
 
-This project isn't pushed anywhere yet — here's how to put it on GitHub:
+The `.bat` launcher above already gives you a double-clickable way to start
+the app without typing commands. If you want an actual standalone
+`RecipeBox.exe` (one file, no visible Node project, shareable with another
+Windows PC that has Ollama but not Node installed), build one with
+[`pkg`](https://github.com/yao-pkg/pkg):
 
-1. Create a new **empty** repository on GitHub (no README/license — this
-   project already has one), e.g. `recipe-box`.
-2. In this project folder, run:
-   ```
-   git init
-   git add .
-   git commit -m "Initial commit"
-   git branch -M main
-   git remote add origin https://github.com/<your-username>/recipe-box.git
-   git push -u origin main
-   ```
-   (`.env` and `node_modules/` are already excluded via `.gitignore`, so your
-   local settings and dependencies won't be uploaded.)
+```
+npm install
+npm run build:exe
+```
 
-Anyone who clones the repo (including future-you on another machine) just
-needs to repeat steps 1–3 above (`npm install`, copy `.env.example` to `.env`,
-`npm start`) to get running — your actual recipes stay local since they live
-in `Documents\Recipes`, not in the repo.
+This creates `dist\RecipeBox.exe`. Double-click it (or make a desktop
+shortcut) to start the server — it still reads `.env` and writes to
+`Documents\Recipes` exactly as before, so keep `.env` next to the `.exe` if
+you move it out of this folder. It opens the server only; open
+**http://localhost:3000** in your browser yourself (the `.bat` launcher is the
+one that opens the browser automatically).
+
+> `pkg` bundles Node and your code into one file but does **not** bundle
+> Ollama itself — Ollama still needs to be installed and running separately
+> on whatever machine runs the `.exe`.
 
 ## Project layout
 
 ```
-server.js            Express server: recipe file storage + Ollama proxy
-public/index.html    App shell
-public/styles.css    Pink pastel styling
-public/app.js        Front-end logic
-.env.example          Copy to .env and fill in
+server.js               Express server: recipe file storage + Ollama proxy
+public/index.html        App shell
+public/styles.css        Pink pastel styling
+public/app.js             Front-end logic
+start-recipe-box.bat      Double-click launcher (installs deps, starts server, opens browser)
+.env.example              Copy to .env and fill in
 ```
