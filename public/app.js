@@ -77,10 +77,12 @@ async function handleAuthChange(event, session){
     currentUser = session.user;
     hideAuth();
     document.getElementById("signOutBtn").title = "Signed in as " + (currentUser.email || "");
+    if(window.Themes) Themes.attach(sb, currentUser.id).catch(()=>{});
     await loadCategories();
     await loadRecipes();
   } else {
     currentUser = null;
+    if(window.Themes) Themes.detach();
     recipes = [];
     categories = DEFAULT_CATEGORIES.slice();
     activeCategory = "All";
@@ -203,6 +205,8 @@ function toApp(row){
     category: row.category,
     servings: row.servings,
     totalTime: row.total_time,
+    calories: (row.calories==null ? null : row.calories),
+    caloriesEstimated: !!row.calories_estimated,
     ingredients: row.ingredients || [],
     instructions: row.instructions || [],
     notes: row.notes || "",
@@ -374,6 +378,7 @@ function cardHtml(r){
   const metaBits = [];
   if(r.servings) metaBits.push(r.servings + (isNaN(parseInt(r.servings)) ? "" : " servings"));
   if(r.totalTime) metaBits.push(r.totalTime);
+  if(r.calories!=null) metaBits.push((r.caloriesEstimated?"~":"") + r.calories + " cal");
   return `<div class="recipe-card" data-id="${escapeAttr(r.id)}">
     ${img}
     <div class="recipe-body">
@@ -702,6 +707,8 @@ function normalizeRecipe(data){
     title: String(data.title||"").trim() || "Untitled recipe",
     servings: String(data.servings||"").trim(),
     totalTime: String(data.totalTime||"").trim(),
+    calories: (Number.isFinite(Number(data.calories)) && data.calories!==null && data.calories!=="" && Number(data.calories)>=0) ? Math.round(Number(data.calories)) : null,
+    caloriesEstimated: !!data.caloriesEstimated,
     category: categories.includes(data.category) ? data.category : (DEFAULT_CATEGORIES.includes(data.category) ? data.category : "Other"),
     ingredients: ingredients.length ? ingredients : [{quantity:null, unit:null, name:"", raw:""}],
     instructions: instructions.length ? instructions : [""],
@@ -709,12 +716,57 @@ function normalizeRecipe(data){
   };
 }
 
+// ---------- Calories ----------
+let calEstimated = false;
+function readCalories(){
+  const v = document.getElementById("pCalories").value.trim();
+  if(v==="") return null;
+  const n = Math.round(Number(v));
+  return (Number.isFinite(n) && n>=0 && n<=20000) ? n : null;
+}
+function updateCalHint(){
+  const el = document.getElementById("calHint");
+  if(!el) return;
+  const has = readCalories()!==null;
+  el.textContent = !has ? "Leave blank and we'll make an estimate with AI when you save."
+    : (calEstimated ? "AI estimate — edit it if you know the real number." : "");
+}
+document.getElementById("pCalories").addEventListener("input", ()=>{ calEstimated = false; updateCalHint(); });
+async function estimateCalories(fields, timeoutMs){
+  const ctrl = new AbortController();
+  const timer = setTimeout(()=>ctrl.abort(), timeoutMs||90000);
+  try{
+    const data = await fetchJson("/api/ai/estimate-calories", {
+      method:"POST", headers:{"Content-Type":"application/json"}, signal: ctrl.signal,
+      body: JSON.stringify({title: fields.title, servings: fields.servings, ingredients: (fields.ingredients||[]).map(i=>i.raw||i.name)})
+    });
+    const n = Math.round(Number(data && data.caloriesPerServing));
+    return (Number.isFinite(n) && n>0 && n<=5000) ? n : null;
+  } finally { clearTimeout(timer); }
+}
+document.getElementById("estimateCalBtn").addEventListener("click", async ()=>{
+  const btn = document.getElementById("estimateCalBtn");
+  const fields = readRecipeForm();
+  if(!fields.ingredients.length){ document.getElementById("calHint").textContent = "Add some ingredients first."; return; }
+  btn.disabled = true; btn.textContent = "Estimating…";
+  try{
+    const n = await estimateCalories(fields);
+    if(n===null) throw new Error("no estimate");
+    document.getElementById("pCalories").value = n; calEstimated = true; updateCalHint();
+  }catch(e){
+    document.getElementById("calHint").textContent = "Couldn't get an estimate — is Ollama running? You can type a number instead.";
+  }finally{ btn.disabled = false; btn.textContent = "✨ Estimate"; }
+});
+
 function showPreview(recipe){
   fillCategorySelect();
   document.getElementById("pTitle").value = recipe.title;
   document.getElementById("pCategory").value = recipe.category;
   document.getElementById("pServings").value = recipe.servings;
   document.getElementById("pTime").value = recipe.totalTime;
+  document.getElementById("pCalories").value = (recipe.calories==null ? "" : recipe.calories);
+  calEstimated = !!recipe.caloriesEstimated;
+  updateCalHint();
   document.getElementById("pNotes").value = recipe.notes;
   renderIngRows(recipe.ingredients);
   renderStepRows(recipe.instructions);
@@ -792,6 +844,8 @@ function readRecipeForm(){
     category: document.getElementById("pCategory").value || "Other",
     servings: document.getElementById("pServings").value.trim(),
     total_time: document.getElementById("pTime").value.trim(),
+    calories: readCalories(),
+    calories_estimated: readCalories()!==null && calEstimated,
     ingredients,
     instructions,
     notes: document.getElementById("pNotes").value.trim(),
@@ -805,6 +859,14 @@ async function saveRecipe(){
   btn.disabled = true; btn.textContent = "Saving…";
   try{
     const fields = readRecipeForm();
+    if(fields.calories===null && fields.ingredients.length){
+      btn.textContent = "Estimating calories…";
+      try{
+        const n = await estimateCalories(fields, 60000);
+        if(n!==null){ fields.calories = n; fields.calories_estimated = true; }
+      }catch(e){ /* AI unavailable — save without calories */ }
+      btn.textContent = "Saving…";
+    }
 
     if(editingRecipeId){
       const { data, error } = await sb.from("recipes").update(fields).eq("id", editingRecipeId).select().single();
@@ -877,6 +939,7 @@ function openDetail(id){
   const metaBits = [];
   if(r.servings) metaBits.push(`${r.servings} servings`);
   if(r.totalTime) metaBits.push(r.totalTime);
+  if(r.calories!=null) metaBits.push(`${r.caloriesEstimated?"~":""}${r.calories} cal per serving${r.caloriesEstimated?" (AI estimate)":""}`);
 
   document.getElementById("detailModalInner").innerHTML = `
     ${hero}

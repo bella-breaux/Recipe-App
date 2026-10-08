@@ -161,6 +161,24 @@ app.post("/api/ai/parse-image", upload.single("image"), async (req, res) => {
   } catch (e) { handleAiError(e, res); }
 });
 
+app.post("/api/ai/estimate-calories", async (req, res) => {
+  try {
+    const title = String(req.body.title || "").slice(0, 200);
+    const servings = String(req.body.servings || "").slice(0, 50);
+    const ingredients = (Array.isArray(req.body.ingredients) ? req.body.ingredients : [])
+      .map(x => String(x).slice(0, 200)).filter(Boolean).slice(0, 80);
+    if (!ingredients.length) throw httpError("Add some ingredients first.");
+    const prompt =
+      `Estimate the calories PER SERVING for this recipe. Use typical nutrition values for the ingredients and amounts listed.\n` +
+      `Recipe: ${title || "(untitled)"}\nServings: ${servings || "unknown (assume 4)"}\nIngredients:\n- ${ingredients.join("\n- ")}\n\n` +
+      `Reply with JSON only, like {"caloriesPerServing": 350}. The value must be a whole number.`;
+    const data = await callOllama({ prompt });
+    const n = Math.round(Number(data && data.caloriesPerServing));
+    if (!Number.isFinite(n) || n <= 0 || n > 5000) throw httpError("The AI didn't return a usable estimate.");
+    res.json({ caloriesPerServing: n });
+  } catch (e) { handleAiError(e, res); }
+});
+
 app.post("/api/ai/dish-recipe", async (req, res) => {
   try {
     const dishName = (req.body.dishName || "the dish").trim();

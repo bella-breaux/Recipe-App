@@ -66,6 +66,28 @@ Note: Ollama is local to each computer, so AI features (organizing text, photos,
 link import) only work on machines where Ollama is running. Viewing, editing,
 searching and unit conversion work anywhere.
 
+## Appearance and calories
+
+- **🎨 Appearance** (top bar): choose Match my device / Light / Dark, pick a ready-made theme,
+  or create your own (accent, background, cards, text) and save it. Dark versions of custom
+  themes are generated automatically. Your choice follows your account to other computers.
+- **Calories per serving**: type your own, or leave it blank and the local AI estimates it when
+  you save (or press ✨ Estimate). Estimated values are shown with a "~" and can be overwritten.
+  Estimates need Ollama running; if it isn't, the recipe just saves without calories.
+
+## Moving recipes from the old local version
+
+If you used the earlier version that saved to `Documents\Recipes`, run this once
+(after creating your account and signing in at least once):
+
+```
+npm run import-local
+```
+
+It asks for your email and password, then copies every recipe, its photo, and your
+category list into Supabase. Safe to re-run; recipes already imported are skipped.
+Your original files are left untouched.
+
 ## 4. Turning it into a real `.exe`
 
 The `.bat` launcher above already gives you a double-clickable way to start
@@ -97,6 +119,7 @@ server.js               Express server: serves the app + config, Ollama proxy, l
 public/index.html        App shell
 public/styles.css        Pink pastel styling
 public/app.js             Front-end logic
+public/theme.js           Light/dark mode and custom themes
 start-recipe-box.bat      Double-click launcher (installs deps, starts server, opens browser)
 .env.example              Copy to .env and fill in
 ```

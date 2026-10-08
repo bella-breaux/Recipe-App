@@ -114,10 +114,10 @@
     border:none; background:transparent; padding:6px 12px; border-radius:10px;
     color:var(--ink-soft); font-weight:700; font-size:13px; cursor:pointer;
   }
-  .unit-toggle button.active{background:var(--rose); color:#fff;}
+  .unit-toggle button.active{background:var(--rose); color:var(--on-rose,#fff);}
 
   .btn-primary{
-    background:var(--rose); color:#fff; border:none; border-radius:14px;
+    background:var(--rose); color:var(--on-rose,#fff); border:none; border-radius:14px;
     padding:12px 20px; font-weight:700; font-size:14.5px; cursor:pointer;
     box-shadow:var(--shadow); white-space:nowrap;
   }
@@ -265,7 +265,7 @@
   .ing-row input, .ing-row select{padding:9px 10px; border-radius:10px; border:1.5px solid var(--rose-line); background:var(--blush); color:var(--ink); font-size:13.5px; width:100%;}
   .ing-remove{background:none; border:none; color:var(--ink-soft); cursor:pointer; font-size:16px;}
   .step-row{display:flex; gap:8px; margin-bottom:8px; align-items:flex-start;}
-  .step-num{width:26px; height:26px; border-radius:50%; background:var(--rose); color:#fff; font-size:12.5px; font-weight:800; display:flex; align-items:center; justify-content:center; flex:none; margin-top:4px;}
+  .step-num{width:26px; height:26px; border-radius:50%; background:var(--rose); color:var(--on-rose,#fff); font-size:12.5px; font-weight:800; display:flex; align-items:center; justify-content:center; flex:none; margin-top:4px;}
   .step-row textarea{flex:1; min-height:44px; padding:9px 10px; border-radius:10px; border:1.5px solid var(--rose-line); background:var(--blush); color:var(--ink); font-size:13.5px; font-family:inherit; resize:vertical;}
   .small-add{background:none; border:1.5px dashed var(--rose-line); border-radius:10px; padding:8px 12px; font-size:13px; font-weight:700; color:var(--ink-soft); cursor:pointer; width:100%; margin-top:2px;}
 
@@ -283,7 +283,7 @@
   .ing-qty{font-weight:800; color:var(--ink); min-width:104px; flex:none;}
   .steps-list{list-style:none; margin:0; padding:0; counter-reset:step; display:flex; flex-direction:column; gap:14px;}
   .steps-list li{display:flex; gap:12px; font-size:14.5px; line-height:1.55;}
-  .steps-list .step-badge{width:26px; height:26px; border-radius:50%; background:var(--rose); color:#fff; font-weight:800; font-size:12.5px; display:flex; align-items:center; justify-content:center; flex:none; margin-top:1px;}
+  .steps-list .step-badge{width:26px; height:26px; border-radius:50%; background:var(--rose); color:var(--on-rose,#fff); font-weight:800; font-size:12.5px; display:flex; align-items:center; justify-content:center; flex:none; margin-top:1px;}
   .notes-box{background:var(--blush); border-radius:14px; padding:14px 16px; font-size:13.5px; color:var(--ink-soft); line-height:1.6;}
   .source-link{font-size:13px; margin-top:6px; display:inline-block;}
 
@@ -296,3 +296,19 @@
     .tab-item{border-left:none; border-bottom:3px solid transparent; border-radius:12px 12px 0 0; white-space:nowrap;}
     .tab-item.active{border-bottom-color:var(--rose);}
   }
+
+  /* Appearance */
+  .theme-list{display:flex; flex-wrap:wrap; gap:10px; margin-bottom:10px;}
+  .theme-swatch{position:relative; display:flex; align-items:center; gap:8px; padding:8px 12px; border-radius:14px;
+    background:var(--card); color:var(--ink); border:1.5px solid var(--rose-line); cursor:pointer; font:inherit; font-size:13.5px; font-weight:700;}
+  .theme-swatch:hover{border-color:var(--rose);}
+  .theme-swatch.active{border-color:var(--rose); box-shadow:0 0 0 3px color-mix(in srgb, var(--rose) 25%, transparent);}
+  .swatch-dot{width:22px; height:22px; border-radius:50%; border:1.5px solid; flex:none;}
+  .swatch-del{margin-left:4px; opacity:.55; font-size:12px; padding:0 2px;}
+  .swatch-del:hover{opacity:1; color:#c0405a;}
+  .theme-editor{border-top:1.5px solid var(--rose-line); padding-top:16px; margin-top:6px;}
+  .color-grid{display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:6px;}
+  .color-grid label{display:flex; align-items:center; justify-content:space-between; gap:10px; font-weight:700; font-size:13px;}
+  .color-grid input[type=color]{width:46px; height:34px; padding:2px; border-radius:10px; border:1.5px solid var(--rose-line); background:var(--card); cursor:pointer;}
+  input[type=number]{font:inherit; padding:11px 14px; border-radius:12px; border:1.5px solid var(--rose-line); background:var(--card); color:var(--ink);}
+  .cal-badge{display:inline-block; font-size:12.5px; font-weight:700; color:var(--ink-soft);}

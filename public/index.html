@@ -30,6 +30,7 @@
       <button id="unitMetricBtn">Metric</button>
     </div>
     <button class="btn-primary" id="openAddBtn">+ New recipe</button>
+    <button class="btn-ghost" id="themeBtn" type="button" title="Light/dark mode and themes">🎨 Appearance</button>
     <button class="btn-ghost" id="signOutBtn" type="button">Sign out</button>
   </div>
 
@@ -137,6 +138,15 @@
         </div>
 
         <div class="field">
+          <label for="pCalories">Calories per serving</label>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <input type="number" id="pCalories" min="0" max="20000" step="1" placeholder="e.g. 350" style="flex:1;">
+            <button type="button" class="btn-ghost" id="estimateCalBtn">✨ Estimate</button>
+          </div>
+          <p class="hint" id="calHint">Leave blank and we'll make an estimate with AI when you save.</p>
+        </div>
+
+        <div class="field">
           <label>Ingredients</label>
           <div id="ingRows"></div>
           <button type="button" class="small-add" id="addIngRowBtn">+ Add ingredient</button>
@@ -166,6 +176,49 @@
 <!-- DETAIL MODAL -->
 <div class="overlay hidden" id="detailOverlay">
   <div class="modal" id="detailModalInner"></div>
+</div>
+
+<!-- APPEARANCE -->
+<div class="overlay hidden" id="themeOverlay">
+  <div class="modal" style="max-width:520px;">
+    <div class="modal-head">
+      <h2 class="display">Appearance</h2>
+      <button class="modal-close" id="closeThemeBtn" aria-label="Close">✕</button>
+    </div>
+    <div class="modal-body" id="themeBody">
+      <div class="field">
+        <label>Mode</label>
+        <div class="seg">
+          <button type="button" data-mode="system">Match my device</button>
+          <button type="button" data-mode="light">Light</button>
+          <button type="button" data-mode="dark">Dark</button>
+        </div>
+      </div>
+      <div class="field">
+        <label>Theme</label>
+        <div id="themeList" class="theme-list"></div>
+        <button type="button" class="small-add" id="newThemeBtn">+ Create a custom theme</button>
+      </div>
+      <div id="themeEditor" class="hidden theme-editor">
+        <div class="field">
+          <label for="themeName">Theme name</label>
+          <input type="text" id="themeName" maxlength="40">
+        </div>
+        <div class="color-grid">
+          <label>Accent <input type="color" id="tc_accent"></label>
+          <label>Background <input type="color" id="tc_bg"></label>
+          <label>Cards <input type="color" id="tc_card"></label>
+          <label>Text <input type="color" id="tc_ink"></label>
+        </div>
+        <p class="hint">Changes preview live. Dark mode versions of your colors are generated automatically.</p>
+        <div class="modal-actions">
+          <button type="button" class="btn-ghost" id="cancelThemeBtn">Cancel</button>
+          <button type="button" class="btn-primary" id="saveThemeBtn">Save theme</button>
+        </div>
+      </div>
+      <p class="hint" id="themeNote" role="status"></p>
+    </div>
+  </div>
 </div>
 
 <!-- SIGN-IN -->
@@ -199,6 +252,7 @@
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" crossorigin="anonymous"></script>
 <script src="/vendor/supabase.js"></script>
+<script src="/theme.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>
