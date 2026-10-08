@@ -28,19 +28,153 @@ let editingRecipeId = null;
 let pendingImageBlob = null; // photo/thumbnail chosen during the "add" flow, attached on save
 let pendingRemoteImageUrl = null; // photo found on an imported web page, downloaded by the server on save
 
-// ---------- Boot ----------
+// ---------- Supabase connection + sign-in ----------
+let sb = null;            // Supabase client
+let currentUser = null;   // the signed-in user
+let lastLoadedAt = 0;
+let loadError = "";
+let authMode = "signin";  // "signin" | "signup"
+const PHOTO_BUCKET = "recipe-photos";
+const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+
 async function boot(){
   try{
     const status = await fetchJson("/api/status");
     if(!status.ollamaReachable){
-      showBanner(`Can't reach Ollama at the configured URL — make sure "ollama serve" is running, then reload.`);
+      showBanner(`Can't reach Ollama at the configured URL — AI features need "ollama serve" running on this computer. Adding recipes by hand still works.`);
     } else if(!status.visionModel){
       showBanner(`No vision model set for photo uploads — set OLLAMA_VISION_MODEL in .env if you want the "Upload a photo" pane to work.`);
     }
   }catch(e){ /* server not reachable yet — ignore, other calls will surface it */ }
-  await loadCategories();
-  await loadRecipes();
+
+  let config = null;
+  try{ config = await fetchJson("/api/config"); }catch(e){ /* handled below */ }
+  if(!config || !config.configured || !window.supabase){
+    showSetupNeeded(config && config.configured && !window.supabase);
+    return;
+  }
+
+  sb = window.supabase.createClient(config.supabaseUrl, config.supabaseKey);
+  // INITIAL_SESSION fires once at start (signed in or not); later events cover sign-in/out.
+  // Supabase calls are deferred out of the callback itself to avoid a known deadlock.
+  sb.auth.onAuthStateChange((event, session)=>{
+    setTimeout(()=>handleAuthChange(event, session), 0);
+  });
 }
+
+function showSetupNeeded(libraryMissing){
+  const empty = document.getElementById("emptyState");
+  empty.innerHTML = libraryMissing
+    ? '<div class="display">One more install step</div><p>Run <code>npm install</code> in the project folder, then restart the app.</p>'
+    : '<div class="display">Finish setting up Supabase</div><p>Add SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY to the .env file (see the README), then restart the app.</p>';
+  empty.classList.remove("hidden");
+}
+
+async function handleAuthChange(event, session){
+  if(event === "PASSWORD_RECOVERY") await promptNewPassword();
+  if(session && session.user){
+    if(currentUser && currentUser.id === session.user.id) return; // token refresh etc. — nothing to reload
+    currentUser = session.user;
+    hideAuth();
+    document.getElementById("signOutBtn").title = "Signed in as " + (currentUser.email || "");
+    await loadCategories();
+    await loadRecipes();
+  } else {
+    currentUser = null;
+    recipes = [];
+    categories = DEFAULT_CATEGORIES.slice();
+    activeCategory = "All";
+    loadError = "";
+    closeDetail();
+    document.getElementById("addOverlay").classList.add("hidden");
+    renderTabs(); renderGrid();
+    showAuth();
+  }
+}
+
+async function promptNewPassword(){
+  const pw = prompt("Choose a new password (at least 6 characters):");
+  if(!pw) return;
+  const { error } = await sb.auth.updateUser({ password: pw });
+  if(error) alert("Couldn't change the password: " + error.message);
+  else alert("Password changed.");
+}
+
+// ----- sign-in screen -----
+function showAuth(){
+  document.getElementById("authOverlay").classList.remove("hidden");
+  setAuthMode("signin");
+}
+function hideAuth(){
+  document.getElementById("authOverlay").classList.add("hidden");
+  document.getElementById("authPassword").value = "";
+  authMessage("", false);
+}
+function setAuthMode(mode){
+  authMode = mode;
+  const signup = mode === "signup";
+  document.getElementById("authTitle").textContent = signup ? "Create your account" : "Sign in to your Recipe Box";
+  document.getElementById("authSubmit").textContent = signup ? "Create account" : "Sign in";
+  document.getElementById("authToggle").textContent = signup ? "I already have an account" : "Create an account";
+  document.getElementById("authPassword").autocomplete = signup ? "new-password" : "current-password";
+}
+function authMessage(text, isError){
+  const el = document.getElementById("authMessage");
+  el.textContent = text;
+  el.className = text ? (isError ? "error-line" : "status-line") : "";
+}
+function friendlyAuthError(e){
+  const m = (e && e.message) || "";
+  if(/invalid login credentials/i.test(m)) return "That email and password don't match.";
+  if(/email not confirmed/i.test(m)) return "Confirm your email first — check your inbox for the link.";
+  if(/already registered/i.test(m)) return "That email already has an account. Try signing in.";
+  if(/rate limit|too many/i.test(m)) return "Too many attempts — wait a minute and try again.";
+  return m || "Something went wrong — try again.";
+}
+
+document.getElementById("authForm").addEventListener("submit", async (e)=>{
+  e.preventDefault();
+  if(!sb) return;
+  const email = document.getElementById("authEmail").value.trim();
+  const password = document.getElementById("authPassword").value;
+  const btn = document.getElementById("authSubmit");
+  btn.disabled = true;
+  authMessage("", false);
+  try{
+    if(authMode === "signin"){
+      const { error } = await sb.auth.signInWithPassword({ email, password });
+      if(error) throw error;
+    } else {
+      const { data, error } = await sb.auth.signUp({ email, password, options: { emailRedirectTo: location.origin } });
+      if(error) throw error;
+      if(!data.session){
+        setAuthMode("signin");
+        authMessage("Almost there — check your email for a confirmation link, then come back here and sign in.", false);
+      }
+    }
+  }catch(err){ authMessage(friendlyAuthError(err), true); }
+  finally{ btn.disabled = false; }
+});
+document.getElementById("authToggle").addEventListener("click", ()=>{
+  setAuthMode(authMode === "signin" ? "signup" : "signin");
+  authMessage("", false);
+});
+document.getElementById("authReset").addEventListener("click", async ()=>{
+  if(!sb) return;
+  const email = document.getElementById("authEmail").value.trim();
+  if(!email){ authMessage("Type your email above first, then click Forgot password.", true); return; }
+  const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin });
+  if(error) authMessage(friendlyAuthError(error), true);
+  else authMessage("If that email has an account, a reset link is on its way.", false);
+});
+document.getElementById("signOutBtn").addEventListener("click", async ()=>{
+  if(sb) await sb.auth.signOut();
+});
+
+// Pick up changes made on another computer when you come back to this window.
+window.addEventListener("focus", ()=>{
+  if(sb && currentUser && Date.now() - lastLoadedAt > 30000) loadRecipes();
+});
 
 function showBanner(msg){
   const banner = document.createElement("div");
@@ -61,33 +195,85 @@ async function fetchJson(url, opts){
   return data;
 }
 
+// ---------- Data: Supabase rows <-> app objects ----------
+function toApp(row){
+  return {
+    id: row.id,
+    title: row.title,
+    category: row.category,
+    servings: row.servings,
+    totalTime: row.total_time,
+    ingredients: row.ingredients || [],
+    instructions: row.instructions || [],
+    notes: row.notes || "",
+    sourceUrl: row.source_url,
+    imagePath: row.image_path,
+    imageUrl: null,        // filled in by signPhotoUrls()
+    createdAt: row.created_at
+  };
+}
+// Photos are private, so each one is shown through a temporary signed link.
+async function signPhotoUrls(list){
+  const paths = list.filter(r=>r.imagePath).map(r=>r.imagePath);
+  if(!paths.length) return;
+  const { data, error } = await sb.storage.from(PHOTO_BUCKET).createSignedUrls(paths, 21600);
+  if(error || !data) return;
+  const byPath = {};
+  data.forEach(d=>{ if(d.signedUrl) byPath[d.path] = d.signedUrl; });
+  list.forEach(r=>{ if(r.imagePath) r.imageUrl = byPath[r.imagePath] || null; });
+}
+function photoExt(type){
+  return type === "image/png" ? "png" : type === "image/webp" ? "webp" : type === "image/gif" ? "gif" : "jpg";
+}
+async function uploadPhoto(recipeId, blob){
+  const type = (blob.type || "").toLowerCase();
+  if(!PHOTO_TYPES.includes(type)) throw new Error("That photo type isn't supported — use a JPG, PNG, WebP or GIF.");
+  const path = currentUser.id + "/" + recipeId + "-" + Date.now() + "." + photoExt(type);
+  const { error } = await sb.storage.from(PHOTO_BUCKET).upload(path, blob, { contentType: type });
+  if(error) throw error;
+  return path;
+}
+async function removePhoto(path){
+  if(!path) return;
+  try{ await sb.storage.from(PHOTO_BUCKET).remove([path]); }catch(e){ /* a leftover file is harmless */ }
+}
+// Photos found on web pages are fetched by the local server (the browser can't, because of cross-site rules).
+async function downloadRemoteImage(url){
+  const res = await fetch("/api/fetch-image", {
+    method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({url})
+  });
+  if(!res.ok) throw new Error("Couldn't download that image.");
+  return await res.blob();
+}
+
 async function loadCategories(){
   try{
-    const data = await fetchJson("/api/categories");
+    const { data, error } = await sb.from("category_lists").select("list").maybeSingle();
+    if(error) throw error;
     categories = (data && Array.isArray(data.list) && data.list.length) ? data.list : DEFAULT_CATEGORIES.slice();
   }catch(e){ categories = DEFAULT_CATEGORIES.slice(); }
   renderTabs();
   fillCategorySelect();
 }
 async function saveCategoryList(list){
+  const { error } = await sb.from("category_lists").upsert({ user_id: currentUser.id, list }, { onConflict: "user_id" });
+  if(error) throw error;
   categories = list;
-  await fetchJson("/api/categories", {
-    method:"POST",
-    headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({list})
-  });
   renderTabs();
   fillCategorySelect();
 }
 
 async function loadRecipes(){
   try{
-    recipes = await fetchJson("/api/recipes");
+    const { data, error } = await sb.from("recipes").select("*").order("created_at", { ascending: false });
+    if(error) throw error;
+    recipes = data.map(toApp);
+    await signPhotoUrls(recipes);
+    loadError = "";
+    lastLoadedAt = Date.now();
   }catch(e){
     recipes = [];
-    document.getElementById("emptyState").innerHTML =
-      '<div class="display">Can\'t reach the server</div><p>Make sure the app is running (npm start) and reload this page.</p>';
-    document.getElementById("emptyState").classList.remove("hidden");
+    loadError = (e && e.message) ? e.message : "Check your internet connection and reload.";
   }
   renderTabs();
   renderGrid();
@@ -137,13 +323,9 @@ async function deleteCategory(name){
   if(!confirm(warn)) return;
   try{
     if(count > 0){
-      const affected = recipes.filter(r=>r.category===name);
-      for(const r of affected){
-        const fd = new FormData();
-        fd.append("category", "Other");
-        await fetchJson("/api/recipes/" + r.id, {method:"PUT", body: fd});
-        r.category = "Other";
-      }
+      const { error } = await sb.from("recipes").update({ category: "Other" }).eq("category", name);
+      if(error) throw error;
+      recipes.forEach(r=>{ if(r.category === name) r.category = "Other"; });
     }
     await saveCategoryList(categories.filter(c=>c!==name));
     if(activeCategory === name) activeCategory = "All";
@@ -174,8 +356,8 @@ function renderGrid(){
   if(list.length === 0){
     grid.innerHTML = "";
     empty.classList.remove("hidden");
-    empty.querySelector(".display").textContent = recipes.length===0 ? "Your box is empty" : "No recipes match";
-    empty.querySelector("p").textContent = recipes.length===0 ? "Add your first recipe from a photo, a PDF, or by pasting the text." : "Try a different category or search term.";
+    empty.querySelector(".display").textContent = loadError ? "Couldn't load your recipes" : (recipes.length===0 ? "Your box is empty" : "No recipes match");
+    empty.querySelector("p").textContent = loadError ? loadError : (recipes.length===0 ? "Add your first recipe from a photo, a PDF, or by pasting the text." : "Try a different category or search term.");
     return;
   }
   empty.classList.add("hidden");
@@ -593,7 +775,7 @@ document.getElementById("cancelPreviewBtn").addEventListener("click", ()=>{
 
 document.getElementById("saveRecipeBtn").addEventListener("click", saveRecipe);
 
-function buildFormData(){
+function readRecipeForm(){
   const ingredients = Array.from(document.querySelectorAll("#ingRows .ing-row")).map(row=>{
     const qtyRaw = row.querySelector(".ing-qty-input").value.trim();
     const unit = row.querySelector(".ing-unit-input").value || null;
@@ -605,41 +787,58 @@ function buildFormData(){
   }).filter(i=>i.raw);
   const instructions = Array.from(document.querySelectorAll("#stepRows textarea")).map(t=>t.value.trim()).filter(Boolean);
 
-  const fd = new FormData();
-  fd.append("title", document.getElementById("pTitle").value.trim() || "Untitled recipe");
-  fd.append("category", document.getElementById("pCategory").value || "Other");
-  fd.append("servings", document.getElementById("pServings").value.trim());
-  fd.append("totalTime", document.getElementById("pTime").value.trim());
-  fd.append("ingredients", JSON.stringify(ingredients));
-  fd.append("instructions", JSON.stringify(instructions));
-  fd.append("notes", document.getElementById("pNotes").value.trim());
-  fd.append("sourceUrl", document.getElementById("sourceUrlInput").value.trim());
-  return fd;
+  return {
+    title: document.getElementById("pTitle").value.trim() || "Untitled recipe",
+    category: document.getElementById("pCategory").value || "Other",
+    servings: document.getElementById("pServings").value.trim(),
+    total_time: document.getElementById("pTime").value.trim(),
+    ingredients,
+    instructions,
+    notes: document.getElementById("pNotes").value.trim(),
+    source_url: document.getElementById("sourceUrlInput").value.trim() || null
+  };
 }
 
 async function saveRecipe(){
   const btn = document.getElementById("saveRecipeBtn");
+  const idleLabel = editingRecipeId ? "Save changes" : "Save to box";
   btn.disabled = true; btn.textContent = "Saving…";
   try{
-    const fd = buildFormData();
-    if(pendingImageBlob) fd.append("photo", pendingImageBlob, pendingImageBlob.name || "photo.jpg");
-    else if(pendingRemoteImageUrl && !editingRecipeId) fd.append("remoteImageUrl", pendingRemoteImageUrl);
+    const fields = readRecipeForm();
 
     if(editingRecipeId){
-      const updated = await fetchJson("/api/recipes/" + editingRecipeId, {method:"PUT", body: fd});
+      const { data, error } = await sb.from("recipes").update(fields).eq("id", editingRecipeId).select().single();
+      if(error) throw error;
       const idx = recipes.findIndex(x=>x.id===editingRecipeId);
-      if(idx !== -1) recipes[idx] = updated;
+      if(idx !== -1){
+        const updated = toApp(data);
+        updated.imageUrl = recipes[idx].imageUrl;
+        recipes[idx] = updated;
+      }
     } else {
-      const created = await fetchJson("/api/recipes", {method:"POST", body: fd});
+      const id = crypto.randomUUID();
+      let photo = pendingImageBlob;
+      if(!photo && pendingRemoteImageUrl){
+        try{ photo = await downloadRemoteImage(pendingRemoteImageUrl); }catch(e){ photo = null; } // the page's photo is optional
+      }
+      let photoPath = null;
+      if(photo){
+        try{ photoPath = await uploadPhoto(id, photo); }
+        catch(e){ if(photo === pendingImageBlob) throw e; } // a photo you chose must work; a page's photo can be skipped
+      }
+      const { data, error } = await sb.from("recipes").insert({ id, ...fields, image_path: photoPath }).select().single();
+      if(error){ await removePhoto(photoPath); throw error; }
+      const created = toApp(data);
+      await signPhotoUrls([created]);
       recipes.unshift(created);
     }
     document.getElementById("addOverlay").classList.add("hidden");
     editingRecipeId = null;
     renderTabs(); renderGrid();
   }catch(e){
-    statusError("Couldn't save that recipe — try again.");
+    statusError("Couldn't save that recipe — " + ((e && e.message) ? e.message : "try again."));
   }finally{
-    btn.disabled = false; btn.textContent = "Save to box";
+    btn.disabled = false; btn.textContent = idleLabel;
   }
 }
 
@@ -724,20 +923,29 @@ function openDetail(id){
   overlay.classList.remove("hidden");
 }
 async function attachPhotoToRecipe(id, file){
+  const r = recipes.find(x=>x.id===id);
+  if(!r) return;
   const zone = document.getElementById("addPhotoZone");
   const changeBtn = document.getElementById("changePhotoBtn");
   if(zone) zone.innerHTML = `<span style="font-size:13px; font-weight:700; color:var(--peach-ink);">Uploading…</span>`;
   if(changeBtn) changeBtn.disabled = true;
+  let newPath = null, saved = false;
   try{
-    const fd = new FormData();
-    fd.append("photo", file);
-    const updated = await fetchJson("/api/recipes/" + id, {method:"PUT", body: fd});
+    newPath = await uploadPhoto(id, file);
+    const { data, error } = await sb.from("recipes").update({ image_path: newPath }).eq("id", id).select().single();
+    if(error) throw error;
+    saved = true;
+    const oldPath = r.imagePath;
+    const updated = toApp(data);
+    await signPhotoUrls([updated]);
     const idx = recipes.findIndex(x=>x.id===id);
     if(idx !== -1) recipes[idx] = updated;
+    await removePhoto(oldPath);
     renderGrid();
     openDetail(id);
   }catch(e){
-    alert("Couldn't upload that photo — try again.");
+    if(newPath && !saved) await removePhoto(newPath);
+    alert("Couldn't upload that photo — " + ((e && e.message) ? e.message : "try again."));
     openDetail(id);
   }
 }
@@ -748,8 +956,11 @@ function closeDetail(){
 async function deleteRecipe(id){
   if(!confirm("Remove this recipe from your box?")) return;
   try{
-    await fetchJson("/api/recipes/" + id, {method:"DELETE"});
-    recipes = recipes.filter(r=>r.id!==id);
+    const r = recipes.find(x=>x.id===id);
+    const { error } = await sb.from("recipes").delete().eq("id", id);
+    if(error) throw error;
+    await removePhoto(r && r.imagePath);
+    recipes = recipes.filter(x=>x.id!==id);
     closeDetail();
     renderTabs(); renderGrid();
   }catch(e){ alert("Couldn't delete that recipe — try again."); }

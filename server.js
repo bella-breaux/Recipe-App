@@ -1,11 +1,7 @@
 require("dotenv").config();
 const express = require("express");
 const multer = require("multer");
-const fs = require("fs/promises");
-const fsSync = require("fs");
 const path = require("path");
-const os = require("os");
-const crypto = require("crypto");
 const dns = require("dns").promises;
 const net = require("net");
 
@@ -14,168 +10,42 @@ const OLLAMA_URL = (process.env.OLLAMA_URL || "http://localhost:11434").replace(
 const OLLAMA_MODEL = process.env.OLLAMA_MODEL || "qwen3:8b";
 const OLLAMA_VISION_MODEL = process.env.OLLAMA_VISION_MODEL || "";
 
-// ---------- Where recipes live ----------
-const RECIPES_DIR = process.env.RECIPES_DIR && process.env.RECIPES_DIR.trim()
-  ? process.env.RECIPES_DIR.trim()
-  : path.join(os.homedir(), "Documents", "Recipes");
-const DATA_DIR = path.join(RECIPES_DIR, "data");
-const IMAGES_DIR = path.join(RECIPES_DIR, "images");
-const CATEGORIES_FILE = path.join(RECIPES_DIR, "categories.json");
-
-const DEFAULT_CATEGORIES = ["Breakfast", "Lunch", "Dinner", "Dessert", "Baking", "Snack", "Drink", "Appetizer", "Other"];
-
-function ensureDirs() {
-  for (const dir of [RECIPES_DIR, DATA_DIR, IMAGES_DIR]) {
-    if (!fsSync.existsSync(dir)) fsSync.mkdirSync(dir, { recursive: true });
-  }
-  if (!fsSync.existsSync(CATEGORIES_FILE)) {
-    fsSync.writeFileSync(CATEGORIES_FILE, JSON.stringify({ list: DEFAULT_CATEGORIES }, null, 2));
-  }
-}
-ensureDirs();
+// ---------- Supabase connection details (recipes and photos live in Supabase) ----------
+const SUPABASE_URL = (process.env.SUPABASE_URL || "").trim().replace(/\/$/, "");
+const SUPABASE_PUBLISHABLE_KEY = (process.env.SUPABASE_PUBLISHABLE_KEY || "").trim();
 
 const app = express();
 app.use(express.json({ limit: "4mb" }));
 app.use(express.static(path.join(__dirname, "public")));
-app.use("/images", express.static(IMAGES_DIR));
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } });
 
-// ---------- Recipe file helpers ----------
-async function readAllRecipes() {
-  const files = (await fs.readdir(DATA_DIR)).filter(f => f.endsWith(".json"));
-  const recipes = [];
-  for (const f of files) {
-    try {
-      const raw = await fs.readFile(path.join(DATA_DIR, f), "utf8");
-      recipes.push(JSON.parse(raw));
-    } catch (e) { /* skip unreadable files */ }
-  }
-  recipes.sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-  return recipes;
-}
-async function writeRecipe(recipe) {
-  await fs.writeFile(path.join(DATA_DIR, recipe.id + ".json"), JSON.stringify(recipe, null, 2), "utf8");
-}
-async function readRecipe(id) {
-  try {
-    const raw = await fs.readFile(path.join(DATA_DIR, id + ".json"), "utf8");
-    return JSON.parse(raw);
-  } catch (e) { return null; }
-}
-function extFromMime(mime) {
-  if (mime === "image/png") return ".png";
-  if (mime === "image/webp") return ".webp";
-  if (mime === "image/gif") return ".gif";
-  return ".jpg";
-}
-async function saveImage(id, file) {
-  const filename = id + "-" + Date.now() + extFromMime(file.mimetype);
-  await fs.writeFile(path.join(IMAGES_DIR, filename), file.buffer);
-  return "/images/" + filename;
-}
-async function deleteImageIfLocal(imageUrl) {
-  if (!imageUrl || !imageUrl.startsWith("/images/")) return;
-  const filePath = path.join(IMAGES_DIR, imageUrl.replace("/images/", ""));
-  try { await fs.unlink(filePath); } catch (e) { /* ignore */ }
-}
-
-// ---------- Recipe CRUD ----------
-app.get("/api/recipes", async (req, res) => {
-  try {
-    res.json(await readAllRecipes());
-  } catch (e) { res.status(500).json({ error: "Couldn't read recipes." }); }
+// The Supabase browser library, served from node_modules so no CDN is needed.
+app.get("/vendor/supabase.js", (req, res) => {
+  res.sendFile(path.join(__dirname, "node_modules", "@supabase", "supabase-js", "dist", "umd", "supabase.js"));
 });
 
-app.post("/api/recipes", upload.single("photo"), async (req, res) => {
-  try {
-    const id = crypto.randomUUID();
-    let imageUrl = null;
-    if (req.file) {
-      imageUrl = await saveImage(id, req.file);
-    } else if (req.body && req.body.remoteImageUrl) {
-      try { imageUrl = await saveImage(id, await downloadImage(req.body.remoteImageUrl)); }
-      catch (e) { /* the photo is optional — save the recipe without it */ }
-    }
-    const body = req.body || {};
-    const recipe = {
-      id,
-      title: (body.title || "Untitled recipe").trim(),
-      category: (body.category || "Other").trim(),
-      servings: (body.servings || "").trim(),
-      totalTime: (body.totalTime || "").trim(),
-      ingredients: safeParseArray(body.ingredients),
-      instructions: safeParseArray(body.instructions),
-      notes: (body.notes || "").trim(),
-      sourceUrl: (body.sourceUrl || "").trim() || null,
-      imageUrl,
-      createdAt: new Date().toISOString()
-    };
-    await writeRecipe(recipe);
-    res.json(recipe);
-  } catch (e) { console.error(e); res.status(500).json({ error: "Couldn't save that recipe." }); }
+// Settings for the browser. The publishable key is designed to be public: what each
+// person can see is enforced by row-level security inside the database.
+app.get("/api/config", (req, res) => {
+  res.json({
+    supabaseUrl: SUPABASE_URL,
+    supabaseKey: SUPABASE_PUBLISHABLE_KEY,
+    configured: !!(SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY)
+  });
 });
 
-app.put("/api/recipes/:id", upload.single("photo"), async (req, res) => {
+// Photos found on imported pages: the browser can't fetch them itself (cross-site rules), so the server does.
+app.post("/api/fetch-image", async (req, res) => {
   try {
-    const existing = await readRecipe(req.params.id);
-    if (!existing) return res.status(404).json({ error: "Recipe not found." });
-    const body = req.body || {};
-    let imageUrl = existing.imageUrl;
-    if (req.file) {
-      await deleteImageIfLocal(existing.imageUrl);
-      imageUrl = await saveImage(existing.id, req.file);
-    }
-    const updated = {
-      ...existing,
-      title: body.title !== undefined ? body.title.trim() : existing.title,
-      category: body.category !== undefined ? body.category.trim() : existing.category,
-      servings: body.servings !== undefined ? body.servings.trim() : existing.servings,
-      totalTime: body.totalTime !== undefined ? body.totalTime.trim() : existing.totalTime,
-      ingredients: body.ingredients !== undefined ? safeParseArray(body.ingredients) : existing.ingredients,
-      instructions: body.instructions !== undefined ? safeParseArray(body.instructions) : existing.instructions,
-      notes: body.notes !== undefined ? body.notes.trim() : existing.notes,
-      sourceUrl: body.sourceUrl !== undefined ? (body.sourceUrl.trim() || null) : existing.sourceUrl,
-      imageUrl
-    };
-    await writeRecipe(updated);
-    res.json(updated);
-  } catch (e) { console.error(e); res.status(500).json({ error: "Couldn't update that recipe." }); }
+    const url = String((req.body && req.body.url) || "").trim();
+    if (!url) return res.status(400).json({ error: "No image link provided." });
+    const { buffer, mimetype } = await downloadImage(url);
+    res.set("Content-Type", mimetype).send(buffer);
+  } catch (e) { res.status(400).json({ error: e.message || "Couldn't download that image." }); }
 });
 
-app.delete("/api/recipes/:id", async (req, res) => {
-  try {
-    const existing = await readRecipe(req.params.id);
-    if (existing) await deleteImageIfLocal(existing.imageUrl);
-    await fs.unlink(path.join(DATA_DIR, req.params.id + ".json")).catch(() => {});
-    res.json({ ok: true });
-  } catch (e) { res.status(500).json({ error: "Couldn't delete that recipe." }); }
-});
-
-function safeParseArray(v) {
-  if (Array.isArray(v)) return v;
-  if (typeof v === "string") {
-    try { const parsed = JSON.parse(v); return Array.isArray(parsed) ? parsed : []; } catch (e) { return []; }
-  }
-  return [];
-}
-
-// ---------- Categories ----------
-app.get("/api/categories", async (req, res) => {
-  try {
-    const raw = await fs.readFile(CATEGORIES_FILE, "utf8");
-    res.json(JSON.parse(raw));
-  } catch (e) { res.json({ list: DEFAULT_CATEGORIES }); }
-});
-app.post("/api/categories", async (req, res) => {
-  try {
-    const list = Array.isArray(req.body.list) ? req.body.list : DEFAULT_CATEGORIES;
-    await fs.writeFile(CATEGORIES_FILE, JSON.stringify({ list }, null, 2), "utf8");
-    res.json({ list });
-  } catch (e) { res.status(500).json({ error: "Couldn't save categories." }); }
-});
-
-// ---------- AI parsing (proxied to the Anthropic API so your key stays on this machine) ----------
+// ---------- AI parsing (done by your local Ollama model) ----------
 const RECIPE_JSON_SHAPE = `{"title": string, "servings": string, "totalTime": string, "category": one of ["Breakfast","Lunch","Dinner","Dessert","Baking","Snack","Drink","Appetizer","Other"], "ingredients": [{"quantity": number or null, "unit": one of ["cup","tbsp","tsp","fl_oz","oz","lb","g","kg","ml","l","pinch","count", null], "name": string, "raw": string}], "instructions": [string, ...], "notes": string}`;
 
 function textParsePrompt(text) {
@@ -471,7 +341,7 @@ app.get("/api/status", async (req, res) => {
     const r = await fetch(OLLAMA_URL + "/api/tags");
     ollamaReachable = r.ok;
   } catch (e) { /* stays false */ }
-  res.json({ recipesDir: RECIPES_DIR, ollamaReachable, model: OLLAMA_MODEL, visionModel: OLLAMA_VISION_MODEL || null });
+  res.json({ ollamaReachable, model: OLLAMA_MODEL, visionModel: OLLAMA_VISION_MODEL || null });
 });
 
 // Bind to this computer only, so other devices on your network can't use the app or its link fetcher.
@@ -479,7 +349,7 @@ app.listen(PORT, "127.0.0.1", () => {
   console.log("");
   console.log("  The Recipe Box is running:");
   console.log("  → http://localhost:" + PORT);
-  console.log("  Recipes are stored in: " + RECIPES_DIR);
+  console.log("  Recipes are stored in Supabase" + (SUPABASE_URL ? " (" + SUPABASE_URL + ")" : " - NOT CONFIGURED yet, see .env.example"));
   console.log("  Using Ollama model: " + OLLAMA_MODEL + " at " + OLLAMA_URL);
   if (!OLLAMA_VISION_MODEL) {
     console.log("  ⚠ No OLLAMA_VISION_MODEL set — the \"upload a photo\" pane needs a vision-capable model to read images.");

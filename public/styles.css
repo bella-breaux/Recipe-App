@@ -225,7 +225,7 @@
 
   .field{margin-bottom:16px;}
   .field label{display:block; font-size:13px; font-weight:700; color:var(--ink-soft); margin-bottom:6px;}
-  .field textarea, .field input[type=text], .field input[type=url], .field select{
+  .field textarea, .field input[type=text], .field input[type=url], .field input[type=email], .field input[type=password], .field select{
     width:100%; padding:11px 13px; border-radius:12px; border:1.5px solid var(--rose-line);
     background:var(--blush); color:var(--ink); font-size:14.5px; font-family:inherit;
   }

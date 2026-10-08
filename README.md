@@ -1,9 +1,9 @@
 # The Recipe Box (local edition)
 
-A pink-pastel recipe manager that runs entirely on your own machine. Recipes are
-stored as plain files in `Documents\Recipes` (or wherever you point it), and
-recipe parsing is done by a model running locally in **Ollama** — nothing
-leaves your computer.
+A pink-pastel recipe manager. Recipes, categories and photos are stored in your own
+**Supabase** project, so you can sign in and see them from any computer. The AI
+parts (organizing pasted text/PDFs/photos, importing links) run on a model in
+**Ollama** on the computer you're using.
 
 This repo lives at https://github.com/bella-breaux/Recipe-App.
 
@@ -30,9 +30,11 @@ npm install
 copy .env.example .env      (Mac/Linux: cp .env.example .env)
 ```
 
-Open `.env` and set `OLLAMA_MODEL` to match what you actually pulled (and
-`OLLAMA_VISION_MODEL` if you pulled a vision model). The defaults for
-`OLLAMA_URL` and `RECIPES_DIR` are fine for most people.
+Open `.env` and fill in:
+
+- `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` (Supabase dashboard > Project Settings > API).
+  Use the *publishable* key only — never a secret/service_role key.
+- `OLLAMA_MODEL` to match what you pulled (and `OLLAMA_VISION_MODEL` if you pulled a vision model).
 
 ## 3. Run it
 
@@ -51,10 +53,18 @@ npm start
 ```
 then open **http://localhost:3000** yourself.
 
-Either way, your recipes are saved to `Documents\Recipes` on your machine (a
-`data/` folder for the recipe files, an `images/` folder for photos, and
-`categories.json` for your category list) — back that folder up or sync it
-however you like, since it's just plain files.
+## Using it from multiple computers
+
+On each computer: clone the repo, run `npm install`, copy `.env.example` to `.env`
+with the same two Supabase values, and start the app. Sign in with the same email
+and password and your recipes appear. The first time, choose **Create an account**
+and confirm the email Supabase sends you. Once your account exists you can turn off
+new sign-ups in the Supabase dashboard (Authentication > Sign In / Providers) so
+nobody else can register.
+
+Note: Ollama is local to each computer, so AI features (organizing text, photos,
+link import) only work on machines where Ollama is running. Viewing, editing,
+searching and unit conversion work anywhere.
 
 ## 4. Turning it into a real `.exe`
 
@@ -70,8 +80,8 @@ npm run build:exe
 ```
 
 This creates `dist\RecipeBox.exe`. Double-click it (or make a desktop
-shortcut) to start the server — it still reads `.env` and writes to
-`Documents\Recipes` exactly as before, so keep `.env` next to the `.exe` if
+shortcut) to start the server — it still reads `.env` and syncs with
+Supabase exactly as before, so keep `.env` next to the `.exe` if
 you move it out of this folder. It opens the server only; open
 **http://localhost:3000** in your browser yourself (the `.bat` launcher is the
 one that opens the browser automatically).
@@ -83,7 +93,7 @@ one that opens the browser automatically).
 ## Project layout
 
 ```
-server.js               Express server: recipe file storage + Ollama proxy
+server.js               Express server: serves the app + config, Ollama proxy, link fetching
 public/index.html        App shell
 public/styles.css        Pink pastel styling
 public/app.js             Front-end logic

@@ -1,7 +1,7 @@
 {
   "name": "recipe-box-local",
   "version": "1.0.0",
-  "description": "The Recipe Box - runs locally and stores recipes in your Documents\\Recipes folder",
+  "description": "The Recipe Box - pink pastel recipe manager with Supabase sync and local Ollama AI",
   "main": "server.js",
   "bin": "server.js",
   "type": "commonjs",
@@ -10,6 +10,7 @@
     "build:exe": "pkg . --targets node18-win-x64 --output dist/RecipeBox.exe"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.45.0",
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
     "multer": "^1.4.5-lts.1"
@@ -19,7 +20,8 @@
   },
   "pkg": {
     "assets": [
-      "public/**/*"
+      "public/**/*",
+      "node_modules/@supabase/supabase-js/dist/umd/supabase.js"
     ],
     "targets": [
       "node18-win-x64"

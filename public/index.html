@@ -30,6 +30,7 @@
       <button id="unitMetricBtn">Metric</button>
     </div>
     <button class="btn-primary" id="openAddBtn">+ New recipe</button>
+    <button class="btn-ghost" id="signOutBtn" type="button">Sign out</button>
   </div>
 
   <div class="layout">
@@ -167,9 +168,37 @@
   <div class="modal" id="detailModalInner"></div>
 </div>
 
+<!-- SIGN-IN -->
+<div class="overlay hidden" id="authOverlay">
+  <div class="modal" style="max-width:420px;">
+    <div class="modal-head">
+      <h2 class="display" id="authTitle">Sign in to your Recipe Box</h2>
+    </div>
+    <div class="modal-body">
+      <form id="authForm">
+        <div class="field">
+          <label for="authEmail">Email</label>
+          <input type="email" id="authEmail" autocomplete="email" required>
+        </div>
+        <div class="field">
+          <label for="authPassword">Password</label>
+          <input type="password" id="authPassword" autocomplete="current-password" minlength="6" required>
+        </div>
+        <div id="authMessage" role="status"></div>
+        <button type="submit" class="btn-primary" id="authSubmit" style="width:100%">Sign in</button>
+      </form>
+      <div style="display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-top:14px;">
+        <button type="button" class="btn-ghost" id="authToggle">Create an account</button>
+        <button type="button" class="btn-ghost" id="authReset">Forgot password?</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- pdf.js -->
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" crossorigin="anonymous"></script>
+<script src="/vendor/supabase.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>
