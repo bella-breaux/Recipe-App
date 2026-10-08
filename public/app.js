@@ -26,6 +26,7 @@ let searchTerm = "";
 let unitSystem = "us";
 let editingRecipeId = null;
 let pendingImageBlob = null; // photo/thumbnail chosen during the "add" flow, attached on save
+let pendingRemoteImageUrl = null; // photo found on an imported web page, downloaded by the server on save
 
 // ---------- Boot ----------
 async function boot(){
@@ -305,6 +306,7 @@ function resetAddModal(){
   document.getElementById("saveRecipeBtn").textContent = "Save to box";
   document.getElementById("cancelPreviewBtn").textContent = "Start over";
   pendingImageBlob = null;
+  pendingRemoteImageUrl = null;
   editingRecipeId = null;
   fillCategorySelect();
 }
@@ -368,11 +370,28 @@ async function extractPdf(file){
 }
 
 // ---------- Parse flows ----------
+document.getElementById("importUrlBtn").addEventListener("click", async ()=>{
+  const url = document.getElementById("sourceUrlInput").value.trim();
+  if(!url){ statusError("Paste a recipe link first."); return; }
+  statusLoading("Fetching the page and reading the recipe…");
+  try{
+    const data = await fetchJson("/api/ai/import-url", {
+      method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({url})
+    });
+    // A photo you picked yourself wins over the one found on the page.
+    pendingImageBlob = document.getElementById("textImageInput").files[0] || null;
+    pendingRemoteImageUrl = pendingImageBlob ? null : (data.imageUrl || null);
+    showPreview(normalizeRecipe(data.recipe));
+    setStatus("");
+  }catch(e){ statusError(aiErrorMessage(e)); }
+});
+
 document.getElementById("parseTextBtn").addEventListener("click", async ()=>{
   const text = document.getElementById("textInput").value.trim();
   if(!text){ statusError("Paste some recipe text first."); return; }
   const file = document.getElementById("textImageInput").files[0] || null;
   pendingImageBlob = file;
+  pendingRemoteImageUrl = null;
   statusLoading("Organizing your recipe…");
   try{
     const data = await fetchJson("/api/ai/parse-text", {
@@ -531,6 +550,7 @@ document.getElementById("cancelPreviewBtn").addEventListener("click", ()=>{
   }
   document.getElementById("previewForm").classList.add("hidden");
   pendingImageBlob = null;
+  pendingRemoteImageUrl = null;
 });
 
 document.getElementById("saveRecipeBtn").addEventListener("click", saveRecipe);
@@ -563,6 +583,7 @@ async function saveRecipe(){
   try{
     const fd = buildFormData();
     if(pendingImageBlob) fd.append("photo", pendingImageBlob, pendingImageBlob.name || "photo.jpg");
+    else if(pendingRemoteImageUrl && !editingRecipeId) fd.append("remoteImageUrl", pendingRemoteImageUrl);
 
     if(editingRecipeId){
       const updated = await fetchJson("/api/recipes/" + editingRecipeId, {method:"PUT", body: fd});

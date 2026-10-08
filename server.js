@@ -6,6 +6,8 @@ const fsSync = require("fs");
 const path = require("path");
 const os = require("os");
 const crypto = require("crypto");
+const dns = require("dns").promises;
+const net = require("net");
 
 const PORT = process.env.PORT || 3000;
 const OLLAMA_URL = (process.env.OLLAMA_URL || "http://localhost:11434").replace(/\/$/, "");
@@ -89,7 +91,12 @@ app.post("/api/recipes", upload.single("photo"), async (req, res) => {
   try {
     const id = crypto.randomUUID();
     let imageUrl = null;
-    if (req.file) imageUrl = await saveImage(id, req.file);
+    if (req.file) {
+      imageUrl = await saveImage(id, req.file);
+    } else if (req.body && req.body.remoteImageUrl) {
+      try { imageUrl = await saveImage(id, await downloadImage(req.body.remoteImageUrl)); }
+      catch (e) { /* the photo is optional — save the recipe without it */ }
+    }
     const body = req.body || {};
     const recipe = {
       id,
@@ -292,8 +299,168 @@ app.post("/api/ai/dish-recipe", async (req, res) => {
   } catch (e) { handleAiError(e, res); }
 });
 
+// ---------- Import from a web link ----------
+function isPrivateIp(ip) {
+  if (net.isIPv6(ip)) {
+    const l = ip.toLowerCase();
+    if (l === "::1" || l === "::" || l.startsWith("fc") || l.startsWith("fd") || l.startsWith("fe80")) return true;
+    const mapped = l.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    return mapped ? isPrivateIp(mapped[1]) : false;
+  }
+  const p = ip.split(".").map(Number);
+  if (p.length !== 4 || p.some(n => Number.isNaN(n))) return true;
+  return p[0] === 10 || p[0] === 127 || p[0] === 0 ||
+    (p[0] === 169 && p[1] === 254) ||
+    (p[0] === 172 && p[1] >= 16 && p[1] <= 31) ||
+    (p[0] === 192 && p[1] === 168) ||
+    (p[0] === 100 && p[1] >= 64 && p[1] <= 127);
+}
+
+// Only fetch public http(s) addresses, and re-check on every redirect.
+async function safeFetch(startUrl, { maxBytes = 3 * 1024 * 1024, accept = "text/html,application/xhtml+xml" } = {}) {
+  let current = startUrl;
+  for (let hops = 0; hops < 5; hops++) {
+    let u;
+    try { u = new URL(current); } catch (e) { throw httpError("That doesn't look like a valid link."); }
+    if (u.protocol !== "http:" && u.protocol !== "https:") throw httpError("Only http and https links can be imported.");
+    const addrs = await dns.lookup(u.hostname, { all: true }).catch(() => { throw httpError("Couldn't find that website."); });
+    if (addrs.some(a => isPrivateIp(a.address))) throw httpError("That link points to a private address, so it wasn't fetched.");
+
+    const resp = await fetch(u, {
+      redirect: "manual",
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+        "Accept": accept
+      },
+      signal: AbortSignal.timeout(15000)
+    }).catch(() => { throw httpError("Couldn't reach that website."); });
+
+    if (resp.status >= 300 && resp.status < 400 && resp.headers.get("location")) {
+      current = new URL(resp.headers.get("location"), u).toString();
+      continue;
+    }
+    if (!resp.ok) throw httpError(`The website returned an error (${resp.status}). Some sites block automated requests — try pasting the recipe text instead.`);
+
+    const declared = Number(resp.headers.get("content-length") || 0);
+    if (declared > maxBytes) throw httpError("That page is too large to import.");
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.length > maxBytes) throw httpError("That page is too large to import.");
+    return { buffer: buf, contentType: resp.headers.get("content-type") || "", finalUrl: u.toString() };
+  }
+  throw httpError("Too many redirects.");
+}
+function httpError(message) { const e = new Error(message); e.code = "import_failed"; return e; }
+
+function findRecipeNode(d) {
+  if (!d) return null;
+  if (Array.isArray(d)) {
+    for (const x of d) { const f = findRecipeNode(x); if (f) return f; }
+    return null;
+  }
+  if (typeof d === "object") {
+    const t = d["@type"];
+    if (t === "Recipe" || (Array.isArray(t) && t.includes("Recipe"))) return d;
+    if (d["@graph"]) return findRecipeNode(d["@graph"]);
+  }
+  return null;
+}
+function findRecipeLd(html) {
+  const re = /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  let m;
+  while ((m = re.exec(html))) {
+    try {
+      const node = findRecipeNode(JSON.parse(m[1].trim()));
+      if (node) return node;
+    } catch (e) { /* ignore malformed blocks */ }
+  }
+  return null;
+}
+function ldImage(node) {
+  let img = node && node.image;
+  if (Array.isArray(img)) img = img[0];
+  if (img && typeof img === "object") img = img.url;
+  return typeof img === "string" ? img : null;
+}
+function flattenInstructions(x) {
+  if (!x) return [];
+  if (typeof x === "string") return x.split(/\n+/).map(s => s.trim()).filter(Boolean);
+  if (Array.isArray(x)) return x.flatMap(flattenInstructions);
+  if (typeof x === "object") {
+    if (x.itemListElement) return flattenInstructions(x.itemListElement);
+    return flattenInstructions(x.text || x.name || "");
+  }
+  return [];
+}
+function decodeEntities(s) {
+  return String(s)
+    .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/&nbsp;/g, " ")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
+}
+function recipeNodeToText(node) {
+  const lines = [];
+  lines.push("Title: " + decodeEntities(node.name || ""));
+  if (node.recipeYield) lines.push("Yield: " + [].concat(node.recipeYield).join(", "));
+  if (node.totalTime) lines.push("Total time (ISO 8601 duration): " + node.totalTime);
+  if (node.recipeCategory) lines.push("Category: " + [].concat(node.recipeCategory).join(", "));
+  if (node.description) lines.push("Description: " + decodeEntities(node.description));
+  lines.push("Ingredients:");
+  for (const i of [].concat(node.recipeIngredient || [])) lines.push("- " + decodeEntities(i));
+  lines.push("Instructions:");
+  flattenInstructions(node.recipeInstructions).forEach((s, n) => lines.push((n + 1) + ". " + decodeEntities(s)));
+  return lines.join("\n");
+}
+function htmlToText(html) {
+  return decodeEntities(
+    html
+      .replace(/<(script|style|noscript|svg|nav|header|footer|form|aside)[\s\S]*?<\/\1>/gi, " ")
+      .replace(/<!--[\s\S]*?-->/g, " ")
+      .replace(/<\/(p|div|li|h[1-6]|tr|br)>|<br\s*\/?>/gi, "\n")
+      .replace(/<[^>]+>/g, " ")
+  ).replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n").trim();
+}
+function metaContent(html, prop) {
+  const re = new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]*>`, "i");
+  const tag = (html.match(re) || [])[0];
+  const c = tag && tag.match(/content=["']([^"']+)["']/i);
+  return c ? decodeEntities(c[1]) : null;
+}
+
+app.post("/api/ai/import-url", async (req, res) => {
+  try {
+    const url = (req.body.url || "").trim();
+    if (!url) return res.status(400).json({ error: "No link provided." });
+
+    const page = await safeFetch(url);
+    const html = page.buffer.toString("utf8");
+
+    const node = findRecipeLd(html);
+    let text, imageUrl;
+    if (node) {
+      text = recipeNodeToText(node);
+      imageUrl = ldImage(node);
+    } else {
+      text = htmlToText(html);
+      if (text.length < 80) throw httpError("Couldn't find any readable text on that page.");
+    }
+    if (!imageUrl) imageUrl = metaContent(html, "og:image");
+    if (imageUrl) { try { imageUrl = new URL(imageUrl, page.finalUrl).toString(); } catch (e) { imageUrl = null; } }
+
+    const recipe = await callOllama({ prompt: textParsePrompt(text) });
+    res.json({ recipe, imageUrl: imageUrl || null, foundStructuredData: !!node });
+  } catch (e) { handleAiError(e, res); }
+});
+
+async function downloadImage(url) {
+  const { buffer, contentType } = await safeFetch(url, { maxBytes: 10 * 1024 * 1024, accept: "image/*" });
+  const mimetype = contentType.split(";")[0].trim().toLowerCase();
+  if (!mimetype.startsWith("image/")) throw httpError("Not an image.");
+  return { buffer, mimetype };
+}
+
 function handleAiError(e, res) {
   console.error(e);
+  if (e.code === "import_failed") return res.status(400).json({ error: e.message, code: e.code });
   if (e.code === "no_vision_model" || e.code === "ollama_unreachable") return res.status(400).json({ error: e.message, code: e.code });
   res.status(500).json({ error: e.message || "AI parsing failed.", code: e.code || "upstream_error" });
 }
@@ -307,7 +474,8 @@ app.get("/api/status", async (req, res) => {
   res.json({ recipesDir: RECIPES_DIR, ollamaReachable, model: OLLAMA_MODEL, visionModel: OLLAMA_VISION_MODEL || null });
 });
 
-app.listen(PORT, () => {
+// Bind to this computer only, so other devices on your network can't use the app or its link fetcher.
+app.listen(PORT, "127.0.0.1", () => {
   console.log("");
   console.log("  The Recipe Box is running:");
   console.log("  → http://localhost:" + PORT);

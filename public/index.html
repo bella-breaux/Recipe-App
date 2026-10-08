@@ -63,13 +63,16 @@
       <!-- TEXT PANE -->
       <div class="pane active" id="textPane">
         <div class="field">
-          <label for="textInput">Recipe text</label>
-          <textarea id="textInput" placeholder="Paste the ingredients and steps here — from a cookbook, a note, an email, anywhere."></textarea>
+          <label for="sourceUrlInput">Recipe link</label>
+          <div style="display:flex; gap:8px;">
+            <input type="url" id="sourceUrlInput" placeholder="https://…" style="flex:1;">
+            <button type="button" class="btn-primary" id="importUrlBtn" style="box-shadow:none;">Import</button>
+          </div>
+          <p class="hint">Paste a link and click Import to pull the recipe and its photo automatically.</p>
         </div>
         <div class="field">
-          <label for="sourceUrlInput">Source link (optional)</label>
-          <input type="url" id="sourceUrlInput" placeholder="https://…">
-          <p class="hint">This app can't pull pages in automatically — paste the recipe text above and we'll keep the link as a reference.</p>
+          <label for="textInput">Or paste the recipe text</label>
+          <textarea id="textInput" placeholder="Paste the ingredients and steps here — from a cookbook, a note, an email, anywhere."></textarea>
         </div>
         <div class="field">
           <label>Photo (optional)</label>
