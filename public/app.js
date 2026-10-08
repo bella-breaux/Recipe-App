@@ -222,18 +222,23 @@ const ML_PER = {cup:236.588, tbsp:14.7868, tsp:4.92892, fl_oz:29.5735, ml:1, l:1
 const G_PER = {oz:28.3495, lb:453.592, g:1, kg:1000};
 function isVolume(u){ return u in ML_PER; }
 function isWeight(u){ return u in G_PER; }
+const METRIC_UNITS = ["ml","l","g","kg"];
 function convert(qty, unit, target){
   if(qty == null || !unit) return {qty, unit};
   if(target === "us"){
+    // Already a US unit: leave it exactly as written (1/2 cup stays 1/2 cup, not 8 tbsp).
+    if(unit in ML_PER || unit in G_PER){
+      if(!METRIC_UNITS.includes(unit)) return {qty, unit};
+    }
     if(isVolume(unit)){
       const ml = qty * ML_PER[unit];
-      if(ml >= 177) return {qty: round(ml/236.588), unit:"cup"};
+      if(ml >= 59) return {qty: round(ml/236.588), unit:"cup"};
       if(ml >= 14) return {qty: round(ml/14.7868), unit:"tbsp"};
       return {qty: round(ml/4.92892), unit:"tsp"};
     }
     if(isWeight(unit)){
       const g = qty * G_PER[unit];
-      if(g >= 453.592*0.5) return {qty: round(g/453.592), unit:"lb"};
+      if(g >= 453.592) return {qty: round(g/453.592), unit:"lb"};
       return {qty: round(g/28.3495), unit:"oz"};
     }
   } else if(target === "metric"){
@@ -251,16 +256,49 @@ function convert(qty, unit, target){
   return {qty: round(qty), unit};
 }
 function round(n){ if(n >= 10) return Math.round(n*10)/10; return Math.round(n*100)/100; }
-function formatQty(n){
-  if(n == null) return "";
-  if(Number.isInteger(n)) return String(n);
-  const fracs = [[0.25,"¼"],[0.5,"½"],[0.75,"¾"],[0.33,"⅓"],[0.67,"⅔"]];
-  const whole = Math.floor(n);
+// Kitchen fractions: 0.5 -> "1/2", 1.5 -> "1 1/2", 0.333 -> "1/3". Anything that isn't
+// close to a common fraction falls back to a plain decimal. Metric units use decimals.
+const FRACTIONS = [[0,""],[1/8,"1/8"],[1/4,"1/4"],[1/3,"1/3"],[3/8,"3/8"],[1/2,"1/2"],[5/8,"5/8"],[2/3,"2/3"],[3/4,"3/4"],[7/8,"7/8"],[1,""]];
+function formatQty(n, useFractions = true){
+  if(n == null || isNaN(n)) return "";
+  const plain = String(Math.round(n*100)/100);
+  if(!useFractions || n < 0.1) return plain;
+  let whole = Math.floor(n + 1e-9);
   const rem = n - whole;
-  for(const [val,sym] of fracs){
-    if(Math.abs(rem-val) < 0.03) return (whole>0?whole+" ":"")+sym;
+  let best = null;
+  for(const f of FRACTIONS){
+    const d = Math.abs(rem - f[0]);
+    if(d < 0.03 && (!best || d < Math.abs(rem - best[0]))) best = f;
   }
-  return String(Math.round(n*100)/100);
+  if(!best) return plain;
+  if(best[0] === 1) whole += 1;
+  if(!best[1]) return String(whole);
+  return whole > 0 ? whole + " " + best[1] : best[1];
+}
+// Lets you type quantities the way recipes write them: 0.5, 1/2, 1 1/2, 1½
+function parseQty(s){
+  s = String(s || "").trim();
+  if(!s) return null;
+  const glyphs = {"½":0.5,"¼":0.25,"¾":0.75,"⅓":1/3,"⅔":2/3,"⅛":0.125,"⅜":0.375,"⅝":0.625,"⅞":0.875};
+  s = s.replace(/[½¼¾⅓⅔⅛⅜⅝⅞]/g, g => " " + glyphs[g]);
+  let total = 0;
+  for(const part of s.trim().split(/\s+/)){
+    let v;
+    if(/^\d+\/\d+$/.test(part)){
+      const [a, b] = part.split("/").map(Number);
+      if(!b) return NaN;
+      v = a / b;
+    } else {
+      v = Number(part);
+    }
+    if(!isFinite(v)) return NaN;
+    total += v;
+  }
+  return total;
+}
+function unitText(unit, qty){
+  if(unit === "cup" && qty > 1) return "cups";
+  return UNIT_LABEL[unit] || "";
 }
 function convertTempText(text, target){
   if(!text) return text;
@@ -513,7 +551,7 @@ function addIngRow(ing){
   const unitOptions = ["", "cup","tbsp","tsp","fl_oz","oz","lb","g","kg","ml","l","pinch","count"]
     .map(u=>`<option value="${u}" ${u===(ing.unit||"")?"selected":""}>${u===""?"—":UNIT_LABEL[u]||u}</option>`).join("");
   row.innerHTML = `
-    <input type="text" class="ing-qty-input" value="${ing.quantity!=null?ing.quantity:""}" placeholder="qty">
+    <input type="text" class="ing-qty-input" value="${ing.quantity!=null?escapeAttr(formatQty(ing.quantity, !METRIC_UNITS.includes(ing.unit))):""}" placeholder="qty">
     <select class="ing-unit-input">${unitOptions}</select>
     <input type="text" class="ing-name-input" value="${escapeAttr(ing.raw || ing.name || "")}" placeholder="ingredient">
     <button type="button" class="ing-remove" title="Remove">✕</button>
@@ -560,8 +598,10 @@ function buildFormData(){
     const qtyRaw = row.querySelector(".ing-qty-input").value.trim();
     const unit = row.querySelector(".ing-unit-input").value || null;
     const raw = row.querySelector(".ing-name-input").value.trim();
-    const qty = qtyRaw === "" ? null : parseFloat(qtyRaw);
-    return {quantity: isNaN(qty)?null:qty, unit, raw, name: raw};
+    const qty = parseQty(qtyRaw);
+    // Something like "2-3" can't be a single number, so keep it in the ingredient text instead of losing it.
+    if(Number.isNaN(qty)) return {quantity: null, unit: null, raw: (qtyRaw + " " + raw).trim(), name: (qtyRaw + " " + raw).trim()};
+    return {quantity: qty, unit, raw, name: raw};
   }).filter(i=>i.raw);
   const instructions = Array.from(document.querySelectorAll("#stepRows textarea")).map(t=>t.value.trim()).filter(Boolean);
 
@@ -624,11 +664,12 @@ function openDetail(id){
     let qtyLabel = "";
     if(ing.quantity != null && ing.unit){
       const conv = convert(ing.quantity, ing.unit, unitSystem);
-      qtyLabel = formatQty(conv.qty) + (UNIT_LABEL[conv.unit] ? " " + UNIT_LABEL[conv.unit] : "");
+      const u = unitText(conv.unit, conv.qty);
+      qtyLabel = formatQty(conv.qty, !METRIC_UNITS.includes(conv.unit)) + (u ? " " + u : "");
     } else if(ing.quantity != null){
       qtyLabel = formatQty(ing.quantity);
     }
-    const name = ing.name && ing.name !== ing.raw ? ing.name : (ing.raw||"").replace(/^[\d./\s]+(cup|tbsp|tsp|oz|lb|g|kg|ml|l)?s?\b/i,"").trim() || ing.raw;
+    const name = ing.name && ing.name !== ing.raw ? ing.name : (ing.raw||"").replace(/^[\d./\s½¼¾⅓⅔⅛⅜⅝⅞]+(cup|tbsp|tsp|oz|lb|g|kg|ml|l)?s?\b/i,"").trim() || ing.raw;
     return `<li><span class="ing-qty">${escapeHtml(qtyLabel)}</span><span>${escapeHtml(name || ing.raw || "")}</span></li>`;
   }).join("");
 
