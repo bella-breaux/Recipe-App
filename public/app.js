@@ -377,7 +377,7 @@ function cardHtml(r){
     : `<div class="recipe-thumb-fallback">🍽️</div>`;
   const metaBits = [];
   if(r.servings) metaBits.push(r.servings + (isNaN(parseInt(r.servings)) ? "" : " servings"));
-  if(r.totalTime) metaBits.push(r.totalTime);
+  if(cleanTimeText(r.totalTime)) metaBits.push(cleanTimeText(r.totalTime));
   if(r.calories!=null) metaBits.push((r.caloriesEstimated?"~":"") + r.calories + " cal");
   return `<div class="recipe-card" data-id="${escapeAttr(r.id)}">
     ${img}
@@ -694,6 +694,21 @@ function aiErrorMessage(e){
 }
 
 // ---------- Normalize + preview form ----------
+// Times: turn an ISO duration like "PT3H30M" into "3 hrs 30 mins"; hide unbelievable ones.
+function cleanTimeText(t){
+  const s = String(t||"").trim();
+  const m = s.match(/^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$/i);
+  if(!/^P[\dDTHMS.\-]*$/i.test(s) || s.length < 3) return s;
+  if(!m || (!m[1] && !m[2] && !m[3] && !m[4])) return "";
+  const total = (+m[1]||0)*1440 + (+m[2]||0)*60 + (+m[3]||0) + Math.round((+m[4]||0)/60);
+  if(total <= 0 || total > 14*1440) return "";
+  const d = Math.floor(total/1440), h = Math.floor((total%1440)/60), mi = total%60, bits = [];
+  if(d) bits.push(d + (d===1 ? " day" : " days"));
+  if(h) bits.push(h + (h===1 ? " hr" : " hrs"));
+  if(mi) bits.push(mi + (mi===1 ? " min" : " mins"));
+  return bits.join(" ");
+}
+
 function normalizeRecipe(data){
   data = data || {};
   const ingredients = Array.isArray(data.ingredients) ? data.ingredients.map(i=>({
@@ -706,7 +721,7 @@ function normalizeRecipe(data){
   return {
     title: String(data.title||"").trim() || "Untitled recipe",
     servings: String(data.servings||"").trim(),
-    totalTime: String(data.totalTime||"").trim(),
+    totalTime: cleanTimeText(data.totalTime),
     calories: (Number.isFinite(Number(data.calories)) && data.calories!==null && data.calories!=="" && Number(data.calories)>=0) ? Math.round(Number(data.calories)) : null,
     caloriesEstimated: !!data.caloriesEstimated,
     category: categories.includes(data.category) ? data.category : (DEFAULT_CATEGORIES.includes(data.category) ? data.category : "Other"),
@@ -952,7 +967,7 @@ function openDetail(id){
 
   const metaBits = [];
   if(r.servings) metaBits.push(`${r.servings} servings`);
-  if(r.totalTime) metaBits.push(r.totalTime);
+  if(cleanTimeText(r.totalTime)) metaBits.push(cleanTimeText(r.totalTime));
   if(r.calories!=null) metaBits.push(`${r.caloriesEstimated?"~":""}${r.calories} cal per serving${r.caloriesEstimated?" (AI estimate)":""}`);
 
   document.getElementById("detailModalInner").innerHTML = `

@@ -59,6 +59,7 @@ Rules:
 - "unit" must be one of the listed options or null — pick the closest match, and put anything unusual in "raw" instead.
 - "name" is ONLY the ingredient itself plus any prep note (e.g. "unsalted butter, softened"). Never include the amount, the unit, or metric equivalents like "(113 grams)" in "name" — those belong in "quantity" and "unit".
 - "raw" is the original ingredient line as written.
+- "totalTime" is the TOTAL time (prep + cook) written in plain words like "3 hrs 30 mins" or "45 mins". Never output ISO codes like "PT3H30M". If no time is given, use "".
 - Keep "notes" empty ("") if there are none.
 
 Recipe text:
@@ -150,6 +151,7 @@ app.post("/api/ai/parse-text", async (req, res) => {
     const text = (req.body.text || "").trim();
     if (!text) return res.status(400).json({ error: "No text provided." });
     const data = await callOllama({ prompt: textParsePrompt(text) });
+    if (data && typeof data === "object") data.totalTime = cleanTimeText(data.totalTime);
     res.json(data);
   } catch (e) { handleAiError(e, res); }
 });
@@ -158,6 +160,7 @@ app.post("/api/ai/parse-image", upload.single("image"), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: "No image provided." });
     const data = await callOllama({ prompt: imagePrompt(), imageBuffer: req.file.buffer });
+    if (data && typeof data === "object") data.totalTime = cleanTimeText(data.totalTime);
     res.json(data);
   } catch (e) { handleAiError(e, res); }
 });
@@ -286,11 +289,46 @@ function decodeEntities(s) {
     .replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/&nbsp;/g, " ")
     .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
 }
+// ---------- Times: ISO 8601 durations ("PT3H30M") -> "3 hrs 30 mins" ----------
+// Some sites publish nonsense like "PT-497452H27M55S"; those come back as null so the caller can fall back.
+function isoDurationToMinutes(s) {
+  const m = String(s || "").trim().match(/^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$/i);
+  if (!m || (!m[1] && !m[2] && !m[3] && !m[4])) return null;
+  const total = (+m[1] || 0) * 1440 + (+m[2] || 0) * 60 + (+m[3] || 0) + Math.round((+m[4] || 0) / 60);
+  return (total > 0 && total <= 14 * 1440) ? total : null;   // zero or absurdly long = not believable
+}
+function minutesToLabel(total) {
+  const d = Math.floor(total / 1440), h = Math.floor((total % 1440) / 60), mi = total % 60;
+  const bits = [];
+  if (d) bits.push(d + (d === 1 ? " day" : " days"));
+  if (h) bits.push(h + (h === 1 ? " hr" : " hrs"));
+  if (mi) bits.push(mi + (mi === 1 ? " min" : " mins"));
+  return bits.join(" ");
+}
+// Best "total time" for a schema.org recipe: its totalTime if believable, otherwise prep + cook (+ perform).
+function structuredTotalMinutes(node) {
+  const direct = isoDurationToMinutes(node.totalTime);
+  if (direct) return direct;
+  const parts = [node.prepTime, node.cookTime, node.performTime].map(isoDurationToMinutes).filter(Boolean);
+  return parts.length ? parts.reduce((a, b) => a + b, 0) : null;
+}
+// Turn any ISO duration hiding inside a free-text time into words; drop it if it's unbelievable.
+function cleanTimeText(t) {
+  const s = String(t || "").trim();
+  if (!s) return "";
+  if (/^P(?=.)/i.test(s) && /^P[\dDTHMS.\-]*$/i.test(s)) {
+    const mins = isoDurationToMinutes(s);
+    return mins ? minutesToLabel(mins) : "";
+  }
+  return s;
+}
+
 function recipeNodeToText(node) {
   const lines = [];
   lines.push("Title: " + decodeEntities(node.name || ""));
   if (node.recipeYield) lines.push("Yield: " + [].concat(node.recipeYield).join(", "));
-  if (node.totalTime) lines.push("Total time (ISO 8601 duration): " + node.totalTime);
+  const totalMins = structuredTotalMinutes(node);
+  if (totalMins) lines.push("Total time: " + minutesToLabel(totalMins));
   if (node.recipeCategory) lines.push("Category: " + [].concat(node.recipeCategory).join(", "));
   if (node.description) lines.push("Description: " + decodeEntities(node.description));
   lines.push("Ingredients:");
@@ -336,6 +374,10 @@ app.post("/api/ai/import-url", async (req, res) => {
     if (imageUrl) { try { imageUrl = new URL(imageUrl, page.finalUrl).toString(); } catch (e) { imageUrl = null; } }
 
     const recipe = await callOllama({ prompt: textParsePrompt(text) });
+    const knownMins = node ? structuredTotalMinutes(node) : null;
+    if (recipe && typeof recipe === "object") {
+      recipe.totalTime = knownMins ? minutesToLabel(knownMins) : cleanTimeText(recipe.totalTime);
+    }
     res.json({ recipe, imageUrl: imageUrl || null, foundStructuredData: !!node });
   } catch (e) { handleAiError(e, res); }
 });
