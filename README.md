@@ -79,6 +79,12 @@ searching and unit conversion work anywhere.
   you save (or press ✨ Estimate). Estimated values are shown with a "~" and can be overwritten.
   Estimates need Ollama running; if it isn't, the recipe just saves without calories.
 
+## Printing
+
+Open a recipe and click the 🖨️ button. The print view shows only that recipe in plain black on white
+(whatever theme you use), with the amounts in the unit system you've chosen (US or Metric). In the
+print window you can also choose **Save as PDF**.
+
 ## Instagram links, videos and genres
 
 - **Genres**: tag recipes with things like Asian, Italian or Vegan (tick as many as you like, or add
