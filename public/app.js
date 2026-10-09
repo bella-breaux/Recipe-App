@@ -3,6 +3,7 @@
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
 
+const DEFAULT_GENRES = ["Asian","Chinese","Japanese","Korean","Thai","Vietnamese","Indian","Italian","Mexican","American","French","Mediterranean","Middle Eastern","Southern","Vegetarian","Vegan","Healthy","Comfort Food"];
 const DEFAULT_CATEGORIES = ["Breakfast","Lunch","Dinner","Dessert","Baking","Snack","Drink","Appetizer","Other"];
 const CAT_COLORS = {
   Breakfast:{bg:"var(--butter)", ink:"var(--butter-ink)"},
@@ -22,6 +23,9 @@ const UNIT_LABEL = {cup:"cup",tbsp:"tbsp",tsp:"tsp",fl_oz:"fl oz",oz:"oz",lb:"lb
 let recipes = [];
 let categories = DEFAULT_CATEGORIES.slice();
 let activeCategory = "All";
+let activeGenre = null;
+let formGenres = [];       // genres ticked in the add/edit form
+let extraGenres = [];      // custom genres added this session (they persist once a recipe uses them)
 let searchTerm = "";
 let unitSystem = "us";
 let editingRecipeId = null;
@@ -205,6 +209,7 @@ function toApp(row){
     category: row.category,
     servings: row.servings,
     totalTime: row.total_time,
+    genres: Array.isArray(row.genres) ? row.genres : [],
     calories: (row.calories==null ? null : row.calories),
     caloriesEstimated: !!row.calories_estimated,
     ingredients: row.ingredients || [],
@@ -345,11 +350,67 @@ function fillCategorySelect(){
 }
 
 // ---------- Grid ----------
+// ---------- Genres ----------
+function allGenres(){
+  const list = DEFAULT_GENRES.slice();
+  const add = g=>{ if(g && !list.some(x=>x.toLowerCase()===g.toLowerCase())) list.push(g); };
+  recipes.forEach(r=>(r.genres||[]).forEach(add));
+  extraGenres.forEach(add);
+  formGenres.forEach(add);
+  return list;
+}
+function renderGenreChips(){
+  const wrap = document.getElementById("genreChips");
+  wrap.innerHTML = allGenres().map(g=>
+    `<button type="button" class="chip ${formGenres.some(x=>x.toLowerCase()===g.toLowerCase())?"on":""}" data-genre="${escapeAttr(g)}" aria-pressed="${formGenres.includes(g)}">${escapeHtml(g)}</button>`).join("");
+}
+document.getElementById("genreChips").addEventListener("click", (e)=>{
+  const b = e.target.closest("[data-genre]");
+  if(!b) return;
+  const g = b.dataset.genre;
+  const i = formGenres.findIndex(x=>x.toLowerCase()===g.toLowerCase());
+  if(i>=0) formGenres.splice(i,1);
+  else if(formGenres.length < 12) formGenres.push(g);
+  renderGenreChips();
+});
+function addCustomGenre(){
+  const input = document.getElementById("newGenreInput");
+  const g = input.value.trim().replace(/\s+/g," ").slice(0,30);
+  if(!g) return;
+  const existing = allGenres().find(x=>x.toLowerCase()===g.toLowerCase()) || g;
+  if(!extraGenres.some(x=>x.toLowerCase()===existing.toLowerCase())) extraGenres.push(existing);
+  if(!formGenres.some(x=>x.toLowerCase()===existing.toLowerCase()) && formGenres.length < 12) formGenres.push(existing);
+  input.value = "";
+  renderGenreChips();
+}
+document.getElementById("addGenreBtn").addEventListener("click", addCustomGenre);
+document.getElementById("newGenreInput").addEventListener("keydown", (e)=>{ if(e.key==="Enter"){ e.preventDefault(); addCustomGenre(); } });
+
+// The filter row above the recipes lists only genres that some recipe uses.
+function renderGenreFilter(){
+  const el = document.getElementById("genreFilter");
+  const used = [];
+  recipes.forEach(r=>(r.genres||[]).forEach(g=>{ if(!used.some(x=>x.toLowerCase()===g.toLowerCase())) used.push(g); }));
+  if(activeGenre && !used.includes(activeGenre)) activeGenre = null;
+  if(!used.length){ el.classList.add("hidden"); el.innerHTML = ""; return; }
+  el.classList.remove("hidden");
+  el.innerHTML = `<button type="button" class="chip ${activeGenre?"":"on"}" data-gfilter="">All genres</button>` +
+    used.map(g=>`<button type="button" class="chip ${activeGenre===g?"on":""}" data-gfilter="${escapeAttr(g)}">${escapeHtml(g)}</button>`).join("");
+}
+document.getElementById("genreFilter").addEventListener("click", (e)=>{
+  const b = e.target.closest("[data-gfilter]");
+  if(!b) return;
+  activeGenre = b.dataset.gfilter || null;
+  renderGrid();
+});
+
 function renderGrid(){
   const grid = document.getElementById("grid");
   const empty = document.getElementById("emptyState");
+  renderGenreFilter();
   let list = recipes;
   if(activeCategory !== "All") list = list.filter(r=>r.category === activeCategory);
+  if(activeGenre) list = list.filter(r=>(r.genres||[]).includes(activeGenre));
   if(searchTerm.trim()){
     const q = searchTerm.trim().toLowerCase();
     list = list.filter(r=>{
@@ -385,6 +446,7 @@ function cardHtml(r){
       <span class="recipe-cat" style="background:${col.bg}; color:${col.ink}">${escapeHtml(r.category||"Other")}</span>
       <h3 class="recipe-title">${escapeHtml(r.title||"Untitled recipe")}</h3>
       <div class="recipe-meta">${escapeHtml(metaBits.join(" · "))}</div>
+      ${(r.genres||[]).length ? `<div class="genre-tags">${r.genres.map(g=>`<span class="genre-tag">${escapeHtml(g)}</span>`).join("")}</div>` : ""}
     </div>
   </div>`;
 }
@@ -522,6 +584,10 @@ function resetAddModal(){
   document.getElementById("photoDropzoneLabel").textContent = "Click to choose a photo — a recipe card, a cookbook page, or a finished dish";
   document.getElementById("pdfInput").value = "";
   document.getElementById("pdfDropzoneLabel").textContent = "Click to choose a PDF";
+  document.getElementById("videoInput").value = "";
+  document.getElementById("videoCaption").value = "";
+  document.getElementById("videoDropzoneLabel").textContent = "Click to choose a video (a saved reel, a screen recording…)";
+  formGenres = [];
   document.getElementById("parseStatus").innerHTML = "";
   document.getElementById("previewForm").classList.add("hidden");
   document.querySelectorAll(".pane").forEach((p,i)=>p.classList.toggle("active", i===0));
@@ -564,6 +630,7 @@ function wireDropzone(zoneId, inputId, labelId){
 wireDropzone("textDropzone","textImageInput","textDropzoneLabel");
 wireDropzone("photoDropzone","photoInput","photoDropzoneLabel");
 wireDropzone("pdfDropzone","pdfInput","pdfDropzoneLabel");
+wireDropzone("videoDropzone","videoInput","videoDropzoneLabel");
 
 function setStatus(html){ document.getElementById("parseStatus").innerHTML = html; }
 function statusLoading(msg){ setStatus(`<div class="status-line"><div class="spinner"></div>${escapeHtml(msg)}</div>`); }
@@ -598,7 +665,8 @@ async function extractPdf(file){
 document.getElementById("importUrlBtn").addEventListener("click", async ()=>{
   const url = document.getElementById("sourceUrlInput").value.trim();
   if(!url){ statusError("Paste a recipe link first."); return; }
-  statusLoading("Fetching the page and reading the recipe…");
+  const isInsta = /^https?:\/\/([\w-]+\.)?(instagram\.com|instagr\.am)\//i.test(url);
+  statusLoading(isInsta ? "Reading the Instagram post… if the amounts aren't written down I'll watch the video, which can take a few minutes." : "Fetching the page and reading the recipe…");
   try{
     const data = await fetchJson("/api/ai/import-url", {
       method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({url})
@@ -606,7 +674,9 @@ document.getElementById("importUrlBtn").addEventListener("click", async ()=>{
     // A photo you picked yourself wins over the one found on the page.
     pendingImageBlob = document.getElementById("textImageInput").files[0] || null;
     pendingRemoteImageUrl = pendingImageBlob ? null : (data.imageUrl || null);
-    showPreview(normalizeRecipe(data.recipe));
+    const imported = normalizeRecipe(data.recipe);
+    imported._warnings = data.warnings || [];
+    showPreview(imported);
     setStatus("");
   }catch(e){ statusError(aiErrorMessage(e)); }
 });
@@ -625,6 +695,27 @@ document.getElementById("parseTextBtn").addEventListener("click", async ()=>{
     showPreview(normalizeRecipe(data));
     setStatus("");
   }catch(e){ statusError(aiErrorMessage(e)); }
+});
+
+document.getElementById("parseVideoBtn").addEventListener("click", async ()=>{
+  const file = document.getElementById("videoInput").files[0];
+  if(!file){ statusError("Choose a video first."); return; }
+  const btn = document.getElementById("parseVideoBtn");
+  btn.disabled = true;
+  statusLoading("Watching the video… this can take a few minutes on a local model.");
+  try{
+    const fd = new FormData();
+    fd.append("caption", document.getElementById("videoCaption").value.trim());
+    fd.append("video", file);
+    const data = await fetchJson("/api/ai/parse-video", {method:"POST", body: fd});
+    pendingImageBlob = null; pendingRemoteImageUrl = null;
+    if(data.thumbnail){ try{ pendingImageBlob = await (await fetch(data.thumbnail)).blob(); }catch(e){ pendingImageBlob = null; } }
+    const parsed = normalizeRecipe(data.recipe);
+    parsed._warnings = data.warnings || [];
+    showPreview(parsed);
+    setStatus("");
+  }catch(e){ statusError(aiErrorMessage(e)); }
+  finally{ btn.disabled = false; }
 });
 
 document.getElementById("parsePhotoBtn").addEventListener("click", async ()=>{
@@ -714,6 +805,7 @@ function normalizeRecipe(data){
   const ingredients = Array.isArray(data.ingredients) ? data.ingredients.map(i=>({
     quantity: (typeof i.quantity === "number") ? i.quantity : null,
     unit: UNIT_LABEL.hasOwnProperty(i.unit) ? i.unit : null,
+    estimated: !!i.estimated && typeof i.quantity === "number",
     name: String(i.name||"").trim(),
     raw: String(i.raw||i.name||"").trim()
   })) : [];
@@ -722,6 +814,7 @@ function normalizeRecipe(data){
     title: String(data.title||"").trim() || "Untitled recipe",
     servings: String(data.servings||"").trim(),
     totalTime: cleanTimeText(data.totalTime),
+    genres: (Array.isArray(data.genres) ? data.genres : []).map(g=>String(g||"").trim().slice(0,30)).filter(Boolean).slice(0,12),
     calories: (Number.isFinite(Number(data.calories)) && data.calories!==null && data.calories!=="" && Number(data.calories)>=0) ? Math.round(Number(data.calories)) : null,
     caloriesEstimated: !!data.caloriesEstimated,
     category: categories.includes(data.category) ? data.category : (DEFAULT_CATEGORIES.includes(data.category) ? data.category : "Other"),
@@ -779,6 +872,15 @@ function showPreview(recipe){
   document.getElementById("pCategory").value = recipe.category;
   document.getElementById("pServings").value = recipe.servings;
   document.getElementById("pTime").value = recipe.totalTime;
+  formGenres = (recipe.genres||[]).slice();
+  renderGenreChips();
+  const anyEst = (recipe.ingredients||[]).some(i=>i.estimated);
+  const noteEl = document.getElementById("importNote");
+  const notes = [];
+  if(anyEst) notes.push("Amounts marked with a dashed box and ~ were estimated from the video — please check them.");
+  (recipe._warnings||[]).forEach(w=>notes.push(w));
+  noteEl.textContent = notes.join(" ");
+  noteEl.classList.toggle("hidden", !notes.length);
   document.getElementById("pCalories").value = (recipe.calories==null ? "" : recipe.calories);
   calEstimated = !!recipe.caloriesEstimated;
   updateCalHint();
@@ -807,6 +909,11 @@ function ingredientLabel(ing){
   return text;
 }
 
+function roundEstimate(q){
+  const step = q < 1 ? 0.125 : q < 10 ? 0.25 : q < 50 ? 1 : 5;
+  return Math.max(step, Math.round(q/step)*step);
+}
+
 function addIngRow(ing){
   ing = ing || {quantity:null, unit:null, name:"", raw:""};
   const row = document.createElement("div");
@@ -814,11 +921,13 @@ function addIngRow(ing){
   const unitOptions = ["", "cup","tbsp","tsp","fl_oz","oz","lb","g","kg","ml","l","pinch","count"]
     .map(u=>`<option value="${u}" ${u===(ing.unit||"")?"selected":""}>${u===""?"—":UNIT_LABEL[u]||u}</option>`).join("");
   row.innerHTML = `
-    <input type="text" class="ing-qty-input" value="${ing.quantity!=null?escapeAttr(formatQty(ing.quantity, !METRIC_UNITS.includes(ing.unit))):""}" placeholder="qty">
+    <input type="text" class="ing-qty-input ${ing.estimated?"est":""}" ${ing.estimated?'title="Estimated from the video — check this amount"':""} value="${ing.quantity!=null?escapeAttr(formatQty(ing.quantity, !METRIC_UNITS.includes(ing.unit))):""}" placeholder="qty">
     <select class="ing-unit-input">${unitOptions}</select>
     <input type="text" class="ing-name-input" value="${escapeAttr(ingredientLabel(ing))}" placeholder="ingredient">
     <button type="button" class="ing-remove" title="Remove">✕</button>
   `;
+  row.dataset.estimated = ing.estimated ? "1" : "";
+  row.querySelector(".ing-qty-input").addEventListener("input", (e)=>{ row.dataset.estimated = ""; e.target.classList.remove("est"); e.target.removeAttribute("title"); });
   row.querySelector(".ing-remove").addEventListener("click", ()=>row.remove());
   document.getElementById("ingRows").appendChild(row);
 }
@@ -864,7 +973,7 @@ function readRecipeForm(){
     const qty = parseQty(qtyRaw);
     // Something like "2-3" can't be a single number, so keep it in the ingredient text instead of losing it.
     if(Number.isNaN(qty)) return {quantity: null, unit: null, raw: (qtyRaw + " " + raw).trim(), name: (qtyRaw + " " + raw).trim()};
-    return {quantity: qty, unit, raw, name: raw};
+    return {quantity: qty, unit, raw, name: raw, estimated: row.dataset.estimated==="1" && qty!==null};
   }).filter(i=>i.raw);
   const instructions = Array.from(document.querySelectorAll("#stepRows textarea")).map(t=>t.value.trim()).filter(Boolean);
 
@@ -873,6 +982,7 @@ function readRecipeForm(){
     category: document.getElementById("pCategory").value || "Other",
     servings: document.getElementById("pServings").value.trim(),
     total_time: document.getElementById("pTime").value.trim(),
+    genres: formGenres.slice(0,12),
     calories: readCalories(),
     calories_estimated: readCalories()!==null && calEstimated,
     ingredients,
@@ -954,11 +1064,13 @@ function openDetail(id){
     let qtyLabel = "";
     if(ing.quantity != null && ing.unit){
       const conv = convert(ing.quantity, ing.unit, unitSystem);
+      if(ing.estimated) conv.qty = roundEstimate(conv.qty);   // a guess shouldn't look precise (not "7.05 oz")
       const u = unitText(conv.unit, conv.qty);
       qtyLabel = formatQty(conv.qty, !METRIC_UNITS.includes(conv.unit)) + (u ? " " + u : "");
     } else if(ing.quantity != null){
       qtyLabel = formatQty(ing.quantity);
     }
+    if(ing.estimated && qtyLabel) qtyLabel = "~" + qtyLabel;
     const name = ingredientLabel(ing);
     return `<li><span class="ing-qty">${escapeHtml(qtyLabel)}</span><span>${escapeHtml(name || ing.raw || "")}</span></li>`;
   }).join("");
@@ -976,7 +1088,7 @@ function openDetail(id){
     <div class="modal-body">
       <div class="detail-top-row">
         <div>
-          <div class="detail-tags"><span class="pill" style="background:${col.bg};color:${col.ink}">${escapeHtml(r.category||"Other")}</span></div>
+          <div class="detail-tags"><span class="pill" style="background:${col.bg};color:${col.ink}">${escapeHtml(r.category||"Other")}</span>${(r.genres||[]).map(g=>`<span class="genre-tag">${escapeHtml(g)}</span>`).join("")}</div>
           <h2 class="display" style="font-size:26px; margin:4px 0 0;">${escapeHtml(r.title||"Untitled recipe")}</h2>
           ${metaBits.length ? `<div class="detail-meta-row">${metaBits.map(escapeHtml).join(" · ")}</div>` : ""}
         </div>
@@ -990,6 +1102,7 @@ function openDetail(id){
       <div class="detail-section">
         <h3>Ingredients</h3>
         <ul class="ing-list">${ingHtml}</ul>
+        ${(r.ingredients||[]).some(i=>i.estimated) ? '<p class="est-note">~ amounts were estimated from a video.</p>' : ""}
       </div>
 
       <div class="detail-section">

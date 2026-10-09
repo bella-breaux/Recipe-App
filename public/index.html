@@ -38,6 +38,7 @@
   <div class="layout">
     <nav class="tabs-col" id="tabsCol" aria-label="Categories"></nav>
     <div class="content">
+      <div id="genreFilter" class="chip-row genre-filter hidden" aria-label="Filter by genre"></div>
       <div id="grid" class="grid"></div>
       <div id="emptyState" class="empty-state hidden">
         <div class="display">Your box is empty</div>
@@ -61,6 +62,7 @@
         <button data-pane="textPane" class="active">Paste text or link</button>
         <button data-pane="photoPane">Upload a photo</button>
         <button data-pane="pdfPane">Upload a PDF</button>
+        <button data-pane="videoPane">Upload a video</button>
       </div>
 
       <!-- TEXT PANE -->
@@ -71,7 +73,7 @@
             <input type="url" id="sourceUrlInput" placeholder="https://…" style="flex:1;">
             <button type="button" class="btn-primary" id="importUrlBtn" style="box-shadow:none;">Import</button>
           </div>
-          <p class="hint">Paste a link and click Import to pull the recipe and its photo automatically.</p>
+          <p class="hint">Paste a link and click Import to pull the recipe and its photo automatically. Instagram reel and post links work too.</p>
         </div>
         <div class="field">
           <label for="textInput">Or paste the recipe text</label>
@@ -113,6 +115,23 @@
         <button class="btn-primary" id="parsePdfBtn" style="width:100%">Organize this recipe</button>
       </div>
 
+      <!-- VIDEO PANE -->
+      <div class="pane" id="videoPane">
+        <div class="field">
+          <label>Cooking video</label>
+          <div class="dropzone" id="videoDropzone">
+            <input type="file" id="videoInput" accept="video/*">
+            <span id="videoDropzoneLabel">Click to choose a video (a saved reel, a screen recording…)</span>
+          </div>
+        </div>
+        <div class="field">
+          <label for="videoCaption">Caption or description (optional)</label>
+          <textarea id="videoCaption" placeholder="Paste the post's caption if it has the ingredients — amounts written there are used as-is."></textarea>
+        </div>
+        <p class="hint">The app looks at frames from the video. Any amount that isn't written down is estimated from what's shown, and marked with ~ so you can check it.</p>
+        <button class="btn-primary" id="parseVideoBtn" style="width:100%">Watch &amp; organize</button>
+      </div>
+
       <div id="parseStatus"></div>
       </div>
 
@@ -123,6 +142,7 @@
           <label for="pTitle">Title</label>
           <input type="text" id="pTitle">
         </div>
+        <p class="hint hidden" id="importNote" role="status"></p>
         <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:12px;">
           <div class="field">
             <label for="pCategory">Category</label>
@@ -135,6 +155,15 @@
           <div class="field">
             <label for="pTime">Total time</label>
             <input type="text" id="pTime" placeholder="30 min">
+          </div>
+        </div>
+
+        <div class="field">
+          <label>Genres</label>
+          <div id="genreChips" class="chip-row"></div>
+          <div style="display:flex; gap:8px; margin-top:8px;">
+            <input type="text" id="newGenreInput" maxlength="30" placeholder="Add your own genre…" style="flex:1;">
+            <button type="button" class="btn-ghost" id="addGenreBtn">Add</button>
           </div>
         </div>
 

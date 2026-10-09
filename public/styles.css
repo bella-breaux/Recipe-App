@@ -312,3 +312,15 @@
   .color-grid input[type=color]{width:46px; height:34px; padding:2px; border-radius:10px; border:1.5px solid var(--rose-line); background:var(--card); cursor:pointer;}
   input[type=number]{font:inherit; padding:11px 14px; border-radius:12px; border:1.5px solid var(--rose-line); background:var(--card); color:var(--ink);}
   .cal-badge{display:inline-block; font-size:12.5px; font-weight:700; color:var(--ink-soft);}
+
+  /* Genres */
+  .chip-row{display:flex; flex-wrap:wrap; gap:8px;}
+  .chip{font:inherit; font-size:13px; font-weight:700; padding:6px 12px; border-radius:999px; cursor:pointer;
+    background:var(--card); color:var(--ink-soft); border:1.5px solid var(--rose-line);}
+  .chip:hover{border-color:var(--rose); color:var(--ink);}
+  .chip.on{background:var(--rose); border-color:var(--rose); color:var(--on-rose,#fff);}
+  .genre-filter{margin-bottom:14px;}
+  .genre-tags{display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;}
+  .genre-tag{font-size:11.5px; font-weight:700; padding:2px 9px; border-radius:999px; background:var(--rose-line); color:var(--ink-soft);}
+  .ing-qty-input.est{background:color-mix(in srgb, var(--rose) 14%, var(--card)); border-style:dashed;}
+  .est-note{font-size:12.5px; color:var(--ink-soft); margin-top:8px;}

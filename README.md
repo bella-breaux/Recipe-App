@@ -79,6 +79,31 @@ searching and unit conversion work anywhere.
   you save (or press ✨ Estimate). Estimated values are shown with a "~" and can be overwritten.
   Estimates need Ollama running; if it isn't, the recipe just saves without calories.
 
+## Instagram links, videos and genres
+
+- **Genres**: tag recipes with things like Asian, Italian or Vegan (tick as many as you like, or add
+  your own). A filter row above your recipes lets you show just one genre. The AI suggests genres
+  when it organizes a recipe, and you can change them.
+- **Instagram**: paste a reel or post link into *Recipe link* and click Import. The app reads the
+  caption. If the caption has no amounts, it downloads the video, looks at frames from it, and
+  estimates the missing amounts. Estimated amounts are marked with `~` and a dashed box so you
+  can check them before saving.
+- **Upload a video**: if a link won't import, save the reel to your phone/computer and use the
+  *Upload a video* tab (add the caption too, if it has one).
+
+To let it watch videos you need three one-time installs on the computer running the app:
+
+```
+winget install yt-dlp
+winget install ffmpeg
+ollama pull qwen2.5vl:7b        (then set OLLAMA_VISION_MODEL=qwen2.5vl:7b in .env)
+```
+
+Then restart the app. Reading video frames is the slow part (a few minutes on a local model), and
+amounts guessed from a video are only rough. Instagram sometimes blocks downloads or asks for a
+login; see `YTDLP_COOKIES_BROWSER` in `.env.example`. Only import posts for your own personal use,
+and note that downloading from Instagram may go against its terms of service.
+
 ## Moving recipes from the old local version
 
 If you used the earlier version that saved to `Documents\Recipes`, run this once

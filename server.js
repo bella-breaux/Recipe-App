@@ -4,6 +4,9 @@ const multer = require("multer");
 const path = require("path");
 const dns = require("dns").promises;
 const net = require("net");
+const fs = require("fs");
+const os = require("os");
+const video = require("./video-import");
 
 const PORT = process.env.PORT || 3000;
 const OLLAMA_URL = (process.env.OLLAMA_URL || "http://localhost:11434").replace(/\/$/, "");
@@ -46,7 +49,20 @@ app.post("/api/fetch-image", async (req, res) => {
 });
 
 // ---------- AI parsing (done by your local Ollama model) ----------
-const RECIPE_JSON_SHAPE = `{"title": string, "servings": string, "totalTime": string, "category": one of ["Breakfast","Lunch","Dinner","Dessert","Baking","Snack","Drink","Appetizer","Other"], "ingredients": [{"quantity": number or null, "unit": one of ["cup","tbsp","tsp","fl_oz","oz","lb","g","kg","ml","l","pinch","count", null], "name": string, "raw": string}], "instructions": [string, ...], "notes": string}`;
+const RECIPE_JSON_SHAPE = `{"title": string, "servings": string, "totalTime": string, "category": one of ["Breakfast","Lunch","Dinner","Dessert","Baking","Snack","Drink","Appetizer","Other"], "ingredients": [{"quantity": number or null, "unit": one of ["cup","tbsp","tsp","fl_oz","oz","lb","g","kg","ml","l","pinch","count", null], "name": string, "raw": string, "estimated": boolean}], "instructions": [string, ...], "notes": string, "genres": [0 to 3 strings from the genre list]}`;
+
+// Genre tags (cuisine / style). The AI picks from this list; you can add your own in the app.
+const GENRES = ["Asian","Chinese","Japanese","Korean","Thai","Vietnamese","Indian","Italian","Mexican","American","French","Mediterranean","Middle Eastern","Southern","Vegetarian","Vegan","Healthy","Comfort Food"];
+function sanitizeGenres(list) {
+  const out = [];
+  for (const g of [].concat(list || [])) {
+    const hit = GENRES.find(x => x.toLowerCase() === String(g || "").trim().toLowerCase());
+    if (hit && !out.includes(hit)) out.push(hit);
+  }
+  return out.slice(0, 3);
+}
+const GENRE_RULE = `- "genres": up to 3 that fit, chosen ONLY from: ${GENRES.join(", ")}. Use [] if none fit.
+- "estimated" is true only for an amount you guessed rather than read; otherwise false.`;
 
 function textParsePrompt(text) {
   return `Read the following recipe text and reorganize it into clean, structured JSON. Group all ingredients together with clear quantities, and number the steps clearly and concisely (rewrite rambling steps in your own words, keep them short and actionable).
@@ -60,6 +76,7 @@ Rules:
 - "name" is ONLY the ingredient itself plus any prep note (e.g. "unsalted butter, softened"). Never include the amount, the unit, or metric equivalents like "(113 grams)" in "name" — those belong in "quantity" and "unit".
 - "raw" is the original ingredient line as written.
 - "totalTime" is the TOTAL time (prep + cook) written in plain words like "3 hrs 30 mins" or "45 mins". Never output ISO codes like "PT3H30M". If no time is given, use "".
+${GENRE_RULE}
 - Keep "notes" empty ("") if there are none.
 
 Recipe text:
@@ -100,9 +117,10 @@ function extractJson(text) {
   throw new Error("No parseable JSON in the model's reply.");
 }
 
-async function callOllama({ prompt, imageBuffer }) {
-  const model = imageBuffer ? (OLLAMA_VISION_MODEL || OLLAMA_MODEL) : OLLAMA_MODEL;
-  if (imageBuffer && !OLLAMA_VISION_MODEL) {
+async function callOllama({ prompt, imageBuffer, imageBuffers }) {
+  const images = imageBuffers || (imageBuffer ? [imageBuffer] : null);
+  const model = images ? (OLLAMA_VISION_MODEL || OLLAMA_MODEL) : OLLAMA_MODEL;
+  if (images && !OLLAMA_VISION_MODEL) {
     const err = new Error(
       `"${OLLAMA_MODEL}" likely can't read images. Set OLLAMA_VISION_MODEL in your .env to a vision-capable ` +
       `Ollama model (e.g. "qwen2.5vl:7b" or "llava:7b") and run "ollama pull <that model>" first.`
@@ -118,7 +136,10 @@ async function callOllama({ prompt, imageBuffer }) {
     format: "json",
     options: { temperature: 0.2 }
   };
-  if (imageBuffer) body.images = [imageBuffer.toString("base64")];
+  if (images) {
+    body.images = images.map(b => b.toString("base64"));
+    if (images.length > 1) body.options.num_ctx = 12288;   // room for several frames
+  }
 
   let resp;
   try {
@@ -151,7 +172,7 @@ app.post("/api/ai/parse-text", async (req, res) => {
     const text = (req.body.text || "").trim();
     if (!text) return res.status(400).json({ error: "No text provided." });
     const data = await callOllama({ prompt: textParsePrompt(text) });
-    if (data && typeof data === "object") data.totalTime = cleanTimeText(data.totalTime);
+    if (data && typeof data === "object") { data.totalTime = cleanTimeText(data.totalTime); data.genres = sanitizeGenres(data.genres); }
     res.json(data);
   } catch (e) { handleAiError(e, res); }
 });
@@ -160,7 +181,7 @@ app.post("/api/ai/parse-image", upload.single("image"), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: "No image provided." });
     const data = await callOllama({ prompt: imagePrompt(), imageBuffer: req.file.buffer });
-    if (data && typeof data === "object") data.totalTime = cleanTimeText(data.totalTime);
+    if (data && typeof data === "object") { data.totalTime = cleanTimeText(data.totalTime); data.genres = sanitizeGenres(data.genres); }
     res.json(data);
   } catch (e) { handleAiError(e, res); }
 });
@@ -187,6 +208,7 @@ app.post("/api/ai/dish-recipe", async (req, res) => {
   try {
     const dishName = (req.body.dishName || "the dish").trim();
     const data = await callOllama({ prompt: dishRecipePrompt(dishName) });
+    if (data && typeof data === "object") { data.totalTime = cleanTimeText(data.totalTime); data.genres = sanitizeGenres(data.genres); }
     res.json(data);
   } catch (e) { handleAiError(e, res); }
 });
@@ -357,6 +379,7 @@ app.post("/api/ai/import-url", async (req, res) => {
   try {
     const url = (req.body.url || "").trim();
     if (!url) return res.status(400).json({ error: "No link provided." });
+    if (video.isInstagramUrl(url)) return res.json(await importInstagram(url));
 
     const page = await safeFetch(url);
     const html = page.buffer.toString("utf8");
@@ -377,6 +400,7 @@ app.post("/api/ai/import-url", async (req, res) => {
     const knownMins = node ? structuredTotalMinutes(node) : null;
     if (recipe && typeof recipe === "object") {
       recipe.totalTime = knownMins ? minutesToLabel(knownMins) : cleanTimeText(recipe.totalTime);
+      recipe.genres = sanitizeGenres(recipe.genres);
     }
     res.json({ recipe, imageUrl: imageUrl || null, foundStructuredData: !!node });
   } catch (e) { handleAiError(e, res); }
@@ -396,13 +420,131 @@ function handleAiError(e, res) {
   res.status(500).json({ error: e.message || "AI parsing failed.", code: e.code || "upstream_error" });
 }
 
+// ---------- Instagram links and videos ----------
+function videoPrompt(caption) {
+  return `These images are frames from a short cooking video, in order. Work out the full recipe.
+
+${caption ? `The post's caption / description (may be incomplete):\n"""\n${caption.slice(0, 3000)}\n"""\n` : "There is no caption.\n"}
+Reply with ONLY a JSON object of exactly this shape, no other text:
+${RECIPE_JSON_SHAPE}
+
+Rules:
+- Use any amounts written in the caption or shown as text on screen exactly as given ("estimated": false).
+- If an ingredient has no stated amount, ESTIMATE a sensible amount from what you can see (how much is poured, scooped or added compared with the bowl, pan, cup or spoon) and set "estimated": true. Only leave "quantity" null for things like "salt to taste".
+- "quantity" is a plain number (0.5 for half). "unit" must be one of the listed options or null.
+- "name" is ONLY the ingredient plus any prep note. Never put the amount or unit in "name".
+- "raw" is a short plain description of the ingredient line.
+- "instructions" are short, clear steps in order. "totalTime" is plain words like "30 mins", or "" if unknown.
+${GENRE_RULE}
+- Do not invent ingredients you can't see or read about.`;
+}
+
+function tidyRecipe(r) {
+  if (!r || typeof r !== "object") return r;
+  r.totalTime = cleanTimeText(r.totalTime);
+  r.genres = sanitizeGenres(r.genres);
+  if (Array.isArray(r.ingredients)) r.ingredients.forEach(i => { if (i && typeof i === "object") i.estimated = !!i.estimated && typeof i.quantity === "number"; });
+  return r;
+}
+function missingAmounts(recipe) {
+  const ings = recipe && Array.isArray(recipe.ingredients) ? recipe.ingredients : [];
+  if (!ings.length) return true;
+  return ings.filter(i => typeof i.quantity !== "number").length / ings.length >= 0.3;
+}
+
+// Look at video frames (plus any caption) with the vision model.
+async function recipeFromFrames(frames, caption) {
+  if (!OLLAMA_VISION_MODEL) {
+    const err = new Error('Watching videos needs a vision model. Set OLLAMA_VISION_MODEL in .env (for example "qwen2.5vl:7b") and run "ollama pull qwen2.5vl:7b".');
+    err.code = "no_vision_model"; throw err;
+  }
+  return tidyRecipe(await callOllama({ prompt: videoPrompt(caption), imageBuffers: frames }));
+}
+
+async function importInstagram(url) {
+  const warnings = [];
+  let caption = "", thumbnail = null;
+  const haveYtDlp = await video.hasYtDlp();
+
+  if (haveYtDlp) {
+    try {
+      const info = await video.getPostInfo(url);
+      caption = info.caption; thumbnail = info.thumbnail;
+    } catch (e) { warnings.push(e.message); }
+  }
+  if (!caption) {            // fall back to the page's public preview tags
+    try {
+      const page = await safeFetch(url);
+      const html = page.buffer.toString("utf8");
+      caption = video.captionFromOgDescription(metaContent(html, "og:description"));
+      thumbnail = thumbnail || metaContent(html, "og:image");
+    } catch (e) { /* the page is often behind a login wall */ }
+  }
+
+  let recipe = null;
+  if (caption.length >= 40) {
+    try { recipe = tidyRecipe(await callOllama({ prompt: textParsePrompt(caption) })); }
+    catch (e) { if (e.code === "ollama_unreachable") throw e; warnings.push("Couldn't read the caption as a recipe."); }
+  }
+
+  let usedVideo = false;
+  if (!recipe || missingAmounts(recipe)) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "recipebox-"));
+    try {
+      if (!haveYtDlp) throw httpError("To watch the video the app needs yt-dlp (install: winget install yt-dlp) and ffmpeg (winget install ffmpeg).");
+      if (!(await video.hasFfmpeg())) throw httpError("To look at the video the app needs ffmpeg (install: winget install ffmpeg).");
+      const file = await video.downloadVideo(url, dir);
+      const frames = await video.extractFrames(file, dir);
+      const fromVideo = await recipeFromFrames(frames, caption);
+      if (fromVideo && Array.isArray(fromVideo.ingredients) && fromVideo.ingredients.length) { recipe = fromVideo; usedVideo = true; }
+    } catch (e) {
+      if (e.code === "ollama_unreachable") throw e;
+      warnings.push((recipe ? "Some amounts are missing and I couldn't watch the video to estimate them: " : "") + e.message);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  }
+
+  if (!recipe) {
+    const why = warnings.length ? " " + warnings.join(" ") : "";
+    throw httpError("Couldn't get a recipe from that Instagram post." + why + " You can paste the caption into the text box, or upload the saved video in the Video tab.");
+  }
+  if (thumbnail) { try { thumbnail = new URL(thumbnail).toString(); } catch (e) { thumbnail = null; } }
+  return { recipe, imageUrl: thumbnail || null, warnings, usedVideo, source: "instagram" };
+}
+
+const videoUpload = multer({
+  storage: multer.diskStorage({
+    destination: (req, file, cb) => cb(null, fs.mkdtempSync(path.join(os.tmpdir(), "recipebox-up-"))),
+    filename: (req, file, cb) => cb(null, "upload" + (path.extname(file.originalname || "").toLowerCase().replace(/[^.a-z0-9]/g, "") || ".mp4"))
+  }),
+  limits: { fileSize: 300 * 1024 * 1024 },
+  // Browsers sometimes report an odd type for .mov/.mkv, so the file extension counts too.
+  fileFilter: (req, file, cb) => cb(null, /^video\//.test(file.mimetype) || /\.(mp4|m4v|mov|webm|mkv|avi)$/i.test(file.originalname || ""))
+});
+app.post("/api/ai/parse-video", videoUpload.single("video"), async (req, res) => {
+  const uploaded = req.file ? req.file.path : null;
+  const dir = uploaded ? path.dirname(uploaded) : null;
+  try {
+    if (!uploaded) throw httpError("Choose a video file first (mp4, mov, webm or mkv).");
+    if (!(await video.hasFfmpeg())) throw httpError("To look at a video the app needs ffmpeg (install: winget install ffmpeg), then restart the app.");
+    const caption = String(req.body.caption || "").slice(0, 6000).trim();
+    const frames = await video.extractFrames(uploaded, dir);
+    const recipe = await recipeFromFrames(frames, caption);
+    const mid = frames[Math.floor(frames.length / 2)];
+    res.json({ recipe, thumbnail: "data:image/jpeg;base64," + mid.toString("base64"), warnings: [], usedVideo: true });
+  } catch (e) { handleAiError(e, res); }
+  finally { if (dir) fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 app.get("/api/status", async (req, res) => {
   let ollamaReachable = false;
   try {
     const r = await fetch(OLLAMA_URL + "/api/tags");
     ollamaReachable = r.ok;
   } catch (e) { /* stays false */ }
-  res.json({ ollamaReachable, model: OLLAMA_MODEL, visionModel: OLLAMA_VISION_MODEL || null });
+  res.json({
+    ollamaReachable, model: OLLAMA_MODEL, visionModel: OLLAMA_VISION_MODEL || null,
+    ytDlp: await video.hasYtDlp(), ffmpeg: await video.hasFfmpeg()
+  });
 });
 
 // Bind to this computer only, so other devices on your network can't use the app or its link fetcher.
