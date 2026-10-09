@@ -778,6 +778,20 @@ function renderIngRows(list){
   wrap.innerHTML = "";
   list.forEach(ing=>addIngRow(ing));
 }
+// The amount lives in its own boxes, so the description should not repeat it.
+// Strips a leading bullet, amount and unit word, plus a leading "(113 grams)" style equivalent.
+const UNIT_WORDS = "cups?|c|tablespoons?|tbsps?|tbs|teaspoons?|tsps?|fluid ounces?|fl\\.? ?oz|ounces?|oz|pounds?|lbs?|grams?|g|kilograms?|kg|milliliters?|millilitres?|ml|liters?|litres?|l|pinch(?:es)?";
+const LEAD_AMOUNT_RE = new RegExp("^(?:\\d+\\s+\\d+\\/\\d+|\\d+\\/\\d+|\\d+(?:\\.\\d+)?\\s*[½¼¾⅓⅔⅛⅜⅝⅞]?|[½¼¾⅓⅔⅛⅜⅝⅞])\\s*(?:(?:" + UNIT_WORDS + ")\\b\\.?)?\\s*", "i");
+const LEAD_PAREN_RE = new RegExp("^\\(\\s*[\\d½¼¾⅓⅔⅛⅜⅝⅞][^)]*\\b(?:" + UNIT_WORDS + ")\\b[^)]*\\)\\s*", "i");
+function ingredientLabel(ing){
+  let text = String((ing && ((ing.name && ing.name !== ing.raw) ? ing.name : (ing.raw || ing.name))) || "").trim().replace(/^[-•*]\s*/, "");
+  if(ing && ing.quantity != null){
+    const stripped = text.replace(LEAD_AMOUNT_RE, "").replace(LEAD_PAREN_RE, "").replace(/^(?:of\s+)/i, "").trim();
+    if(stripped) text = stripped;
+  }
+  return text;
+}
+
 function addIngRow(ing){
   ing = ing || {quantity:null, unit:null, name:"", raw:""};
   const row = document.createElement("div");
@@ -787,7 +801,7 @@ function addIngRow(ing){
   row.innerHTML = `
     <input type="text" class="ing-qty-input" value="${ing.quantity!=null?escapeAttr(formatQty(ing.quantity, !METRIC_UNITS.includes(ing.unit))):""}" placeholder="qty">
     <select class="ing-unit-input">${unitOptions}</select>
-    <input type="text" class="ing-name-input" value="${escapeAttr(ing.raw || ing.name || "")}" placeholder="ingredient">
+    <input type="text" class="ing-name-input" value="${escapeAttr(ingredientLabel(ing))}" placeholder="ingredient">
     <button type="button" class="ing-remove" title="Remove">✕</button>
   `;
   row.querySelector(".ing-remove").addEventListener("click", ()=>row.remove());
@@ -930,7 +944,7 @@ function openDetail(id){
     } else if(ing.quantity != null){
       qtyLabel = formatQty(ing.quantity);
     }
-    const name = ing.name && ing.name !== ing.raw ? ing.name : (ing.raw||"").replace(/^[\d./\s½¼¾⅓⅔⅛⅜⅝⅞]+(cup|tbsp|tsp|oz|lb|g|kg|ml|l)?s?\b/i,"").trim() || ing.raw;
+    const name = ingredientLabel(ing);
     return `<li><span class="ing-qty">${escapeHtml(qtyLabel)}</span><span>${escapeHtml(name || ing.raw || "")}</span></li>`;
   }).join("");
 

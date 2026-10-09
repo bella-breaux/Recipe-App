@@ -57,6 +57,7 @@ ${RECIPE_JSON_SHAPE}
 Rules:
 - "quantity" is a plain number (use decimals for fractions, e.g. 0.5 for half). Use null if there truly is no quantity (e.g. "salt to taste").
 - "unit" must be one of the listed options or null — pick the closest match, and put anything unusual in "raw" instead.
+- "name" is ONLY the ingredient itself plus any prep note (e.g. "unsalted butter, softened"). Never include the amount, the unit, or metric equivalents like "(113 grams)" in "name" — those belong in "quantity" and "unit".
 - "raw" is the original ingredient line as written.
 - Keep "notes" empty ("") if there are none.
 

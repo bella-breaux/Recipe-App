@@ -29,6 +29,7 @@ function cleanIngredient(ing) {
   let rest = m[2], unit = null;
   const w = rest.match(/^([A-Za-z]+)\.?\s*(.*)$/);
   if (w && UNITS[w[1].toLowerCase()]) { unit = UNITS[w[1].toLowerCase()]; rest = w[2]; }
+  rest = rest.replace(/^\(\s*[\d½¼¾⅓⅔⅛⅜⅝⅞][^)]*\)\s*/, "");   // drop a leading "(113 grams)" equivalent
   return { quantity: Math.round(q * 1000) / 1000, unit, name: rest.trim() || raw, raw };
 }
 
