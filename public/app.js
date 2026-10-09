@@ -184,6 +184,7 @@ window.addEventListener("focus", ()=>{
 
 function showBanner(msg){
   const banner = document.createElement("div");
+  banner.className = "app-banner";
   banner.style.cssText = "background:var(--butter); color:var(--butter-ink); padding:10px 20px; text-align:center; font-size:13.5px; font-weight:700;";
   banner.textContent = msg;
   document.body.prepend(banner);
@@ -1093,6 +1094,7 @@ function openDetail(id){
           ${metaBits.length ? `<div class="detail-meta-row">${metaBits.map(escapeHtml).join(" · ")}</div>` : ""}
         </div>
         <div style="display:flex; gap:8px;">
+          <button class="icon-btn" id="printRecipeBtn" title="Print">🖨️</button>
           <button class="icon-btn" id="editRecipeBtn" title="Edit">✏️</button>
           <button class="icon-btn" id="deleteRecipeBtn" title="Delete">🗑</button>
           <button class="modal-close" id="closeDetailBtn">✕</button>
@@ -1116,6 +1118,7 @@ function openDetail(id){
   `;
   document.getElementById("closeDetailBtn").addEventListener("click", closeDetail);
   document.getElementById("deleteRecipeBtn").addEventListener("click", ()=>deleteRecipe(id));
+  document.getElementById("printRecipeBtn").addEventListener("click", printRecipe);
   document.getElementById("editRecipeBtn").addEventListener("click", ()=>startEditRecipe(id));
   const photoInput = document.getElementById("detailPhotoInput");
   const addZone = document.getElementById("addPhotoZone");
@@ -1154,6 +1157,16 @@ async function attachPhotoToRecipe(id, file){
     openDetail(id);
   }
 }
+// Printing uses the browser's print dialog; the print stylesheet shows only the open recipe, in plain black on white.
+function printRecipe(){
+  const r = recipes.find(x=>x.id===document.getElementById("detailOverlay").dataset.recipeId);
+  const oldTitle = document.title;
+  if(r && r.title) document.title = r.title;     // becomes the suggested file name when saving as PDF
+  const restore = ()=>{ document.title = oldTitle; window.removeEventListener("afterprint", restore); };
+  window.addEventListener("afterprint", restore);
+  window.print();
+}
+
 function closeDetail(){
   document.getElementById("detailOverlay").classList.add("hidden");
   document.getElementById("detailOverlay").dataset.recipeId = "";
