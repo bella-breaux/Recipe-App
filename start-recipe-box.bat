@@ -31,39 +31,7 @@ if not exist ".env" (
   echo.
 )
 
-rem ---- Make sure Ollama (the AI) is running; start it if it isn't ----
-set "OLLAMA_HOST_URL=http://localhost:11434"
-if exist ".env" (
-  for /f "usebackq tokens=1,* delims==" %%A in (".env") do (
-    if /i "%%A"=="OLLAMA_URL" if not "%%B"=="" set "OLLAMA_HOST_URL=%%B"
-  )
-)
-curl -s -m 2 -o nul "%OLLAMA_HOST_URL%/api/tags"
-if errorlevel 1 (
-  where ollama >nul 2>nul
-  if errorlevel 1 (
-    echo Ollama isn't installed or isn't on your PATH - AI features will be off.
-    echo Get it at https://ollama.com ^(adding recipes by hand still works^).
-    echo.
-  ) else (
-    echo Ollama isn't running - starting it...
-    start "Ollama" /min ollama serve
-    set /a tries=0
-    :waitollama
-    timeout /t 1 /nobreak >nul
-    curl -s -m 2 -o nul "%OLLAMA_HOST_URL%/api/tags"
-    if not errorlevel 1 goto ollamaready
-    set /a tries+=1
-    if %tries% lss 15 goto waitollama
-    echo Ollama is taking a while to start - the app will open anyway.
-    echo.
-    goto ollamadone
-    :ollamaready
-    echo Ollama is ready.
-    echo.
-    :ollamadone
-  )
-)
+call :ensure_ollama
 
 echo Starting The Recipe Box...
 echo Keep this window open while you use the app. Close it to stop the server.
@@ -75,3 +43,38 @@ node server.js
 echo.
 echo The Recipe Box has stopped.
 pause
+exit /b 0
+
+:ensure_ollama
+rem Make sure Ollama (the AI) is running; start it if it isn't.
+set "OLLAMA_HOST_URL=http://localhost:11434"
+if exist ".env" (
+  for /f "usebackq tokens=1,* delims==" %%A in (".env") do (
+    if /i "%%A"=="OLLAMA_URL" if not "%%B"=="" set "OLLAMA_HOST_URL=%%B"
+  )
+)
+curl -s -m 2 -o nul "%OLLAMA_HOST_URL%/api/tags"
+if not errorlevel 1 exit /b 0
+where ollama >nul 2>nul
+if errorlevel 1 goto no_ollama
+echo Ollama isn't running - starting it...
+start "Ollama" /min ollama serve
+set /a tries=0
+:wait_ollama
+timeout /t 1 /nobreak >nul
+curl -s -m 2 -o nul "%OLLAMA_HOST_URL%/api/tags"
+if not errorlevel 1 goto ollama_ready
+set /a tries+=1
+if %tries% lss 15 goto wait_ollama
+echo Ollama is taking a while to start - the app will open anyway.
+echo.
+exit /b 0
+:ollama_ready
+echo Ollama is ready.
+echo.
+exit /b 0
+:no_ollama
+echo Ollama isn't installed or isn't on your PATH - AI features will be off.
+echo Get it at https://ollama.com (adding recipes by hand still works).
+echo.
+exit /b 0
