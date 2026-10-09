@@ -46,6 +46,10 @@ it starts the server and opens **http://localhost:3000** in your browser
 automatically. Leave its console window open while you use the app — closing
 it stops the server.
 
+Want a Desktop icon? Double-click **`create-desktop-shortcut.bat`** once — it puts a
+cherry blossom "The Recipe Box" shortcut on your Desktop (starts minimized). You can pin it
+to the taskbar from there.
+
 ### Option B — from a terminal
 
 ```
