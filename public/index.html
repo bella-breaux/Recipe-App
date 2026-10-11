@@ -168,6 +168,21 @@
         </div>
 
         <div class="field">
+          <label>Parts of this recipe (sub-recipes)</label>
+          <p class="hint" style="margin-top:0;">Attach other recipes from your box — like a lemon curd or a frosting — so they're shown together under this one.</p>
+          <div id="componentRows"></div>
+          <div style="display:flex; gap:8px; margin-top:8px;">
+            <select id="componentPicker" style="flex:1;"></select>
+            <button type="button" class="btn-ghost" id="addComponentBtn">Attach</button>
+          </div>
+        </div>
+
+        <div class="field" id="useInField">
+          <label for="useInPicker">Add this as a part of another recipe (optional)</label>
+          <select id="useInPicker"></select>
+        </div>
+
+        <div class="field">
           <label for="pCalories">Calories per serving</label>
           <div style="display:flex; gap:8px; align-items:center;">
             <input type="number" id="pCalories" min="0" max="20000" step="1" placeholder="e.g. 350" style="flex:1;">

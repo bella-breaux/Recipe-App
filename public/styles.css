@@ -350,3 +350,23 @@
     .source-link::after{ content:" (" attr(href) ")"; font-size:11px; word-break:break-all; }
     .step-badge{ background:none !important; border:1.5px solid #000 !important; color:#000 !important; }
   }
+
+  /* Sub-recipes */
+  .comp-row{display:flex; align-items:center; gap:8px; padding:8px 10px; margin-bottom:6px; border:1.5px solid var(--rose-line); border-radius:12px; background:var(--card);}
+  .comp-title{font-weight:700; font-size:14px; flex:1 1 40%; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
+  .comp-label{flex:1 1 40%; min-width:0; font:inherit; font-size:13px; padding:7px 10px; border-radius:10px; border:1.5px solid var(--rose-line); background:var(--card); color:var(--ink);}
+  .comp-btn{font:inherit; background:none; border:none; color:var(--ink-soft); cursor:pointer; padding:4px 6px; border-radius:8px;}
+  .comp-btn:hover{color:var(--rose-deep); background:var(--rose-line);}
+  .sub-recipe{margin-top:22px; padding:18px 20px; border:1.5px solid var(--rose-line); border-radius:18px; background:color-mix(in srgb, var(--rose) 5%, var(--card));}
+  .sub-label{font-size:11.5px; font-weight:800; text-transform:uppercase; letter-spacing:.06em; color:var(--rose-deep); margin-bottom:2px;}
+  .sub-head{display:flex; align-items:baseline; justify-content:space-between; gap:12px; flex-wrap:wrap;}
+  .sub-head h3{margin:0; font-size:20px;}
+  .sub-recipe h4{margin:14px 0 6px; font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--ink-soft);}
+  .sub-meta{font-size:13px; color:var(--ink-soft); margin-top:2px;}
+  .link-btn{font:inherit; font-size:13px; font-weight:700; background:none; border:none; color:var(--rose-deep); cursor:pointer; padding:0; text-decoration:underline;}
+  .part-of{font-size:13px; color:var(--ink-soft); margin-top:6px;}
+  @media print{
+    .link-btn{ display:none !important; }
+    .sub-recipe{ background:none !important; border:1px solid #bbb !important; break-inside:auto; }
+    .part-of{ display:none !important; }
+  }

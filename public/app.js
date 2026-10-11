@@ -24,7 +24,8 @@ let recipes = [];
 let categories = DEFAULT_CATEGORIES.slice();
 let activeCategory = "All";
 let activeGenre = null;
-let formGenres = [];       // genres ticked in the add/edit form
+let formGenres = [];
+let formComponents = [];   // sub-recipes attached in the form: [{id, label}]       // genres ticked in the add/edit form
 let extraGenres = [];      // custom genres added this session (they persist once a recipe uses them)
 let searchTerm = "";
 let unitSystem = "us";
@@ -211,6 +212,7 @@ function toApp(row){
     servings: row.servings,
     totalTime: row.total_time,
     genres: Array.isArray(row.genres) ? row.genres : [],
+    components: Array.isArray(row.components) ? row.components : [],
     calories: (row.calories==null ? null : row.calories),
     caloriesEstimated: !!row.calories_estimated,
     ingredients: row.ingredients || [],
@@ -438,9 +440,11 @@ function cardHtml(r){
     ? `<img class="recipe-thumb" src="${escapeAttr(r.imageUrl)}" alt="">`
     : `<div class="recipe-thumb-fallback">🍽️</div>`;
   const metaBits = [];
-  if(r.servings) metaBits.push(r.servings + (isNaN(parseInt(r.servings)) ? "" : " servings"));
+  if(r.servings) metaBits.push(servingsText(r.servings));
   if(cleanTimeText(r.totalTime)) metaBits.push(cleanTimeText(r.totalTime));
   if(r.calories!=null) metaBits.push((r.caloriesEstimated?"~":"") + r.calories + " cal");
+  const nParts = (r.components||[]).filter(c=>recipes.some(x=>x.id===c.id)).length;
+  if(nParts) metaBits.push("+" + nParts + (nParts===1 ? " part" : " parts"));
   return `<div class="recipe-card" data-id="${escapeAttr(r.id)}">
     ${img}
     <div class="recipe-body">
@@ -589,6 +593,7 @@ function resetAddModal(){
   document.getElementById("videoCaption").value = "";
   document.getElementById("videoDropzoneLabel").textContent = "Click to choose a video (a saved reel, a screen recording…)";
   formGenres = [];
+  formComponents = [];
   document.getElementById("parseStatus").innerHTML = "";
   document.getElementById("previewForm").classList.add("hidden");
   document.querySelectorAll(".pane").forEach((p,i)=>p.classList.toggle("active", i===0));
@@ -815,6 +820,7 @@ function normalizeRecipe(data){
     title: String(data.title||"").trim() || "Untitled recipe",
     servings: String(data.servings||"").trim(),
     totalTime: cleanTimeText(data.totalTime),
+    components: (Array.isArray(data.components) ? data.components : []).filter(c=>c && typeof c.id==="string").map(c=>({id:c.id, label:String(c.label||"").slice(0,30)})).slice(0,12),
     genres: (Array.isArray(data.genres) ? data.genres : []).map(g=>String(g||"").trim().slice(0,30)).filter(Boolean).slice(0,12),
     calories: (Number.isFinite(Number(data.calories)) && data.calories!==null && data.calories!=="" && Number(data.calories)>=0) ? Math.round(Number(data.calories)) : null,
     caloriesEstimated: !!data.caloriesEstimated,
@@ -875,6 +881,8 @@ function showPreview(recipe){
   document.getElementById("pTime").value = recipe.totalTime;
   formGenres = (recipe.genres||[]).slice();
   renderGenreChips();
+  formComponents = (recipe.components||[]).map(c=>({id:c.id, label:c.label||""}));
+  renderComponentForm();
   const anyEst = (recipe.ingredients||[]).some(i=>i.estimated);
   const noteEl = document.getElementById("importNote");
   const notes = [];
@@ -984,6 +992,7 @@ function readRecipeForm(){
     servings: document.getElementById("pServings").value.trim(),
     total_time: document.getElementById("pTime").value.trim(),
     genres: formGenres.slice(0,12),
+    components: formComponents.map(c=>({id:c.id, label:String(c.label||"").trim().slice(0,30)})).slice(0,12),
     calories: readCalories(),
     calories_estimated: readCalories()!==null && calEstimated,
     ingredients,
@@ -1033,6 +1042,8 @@ async function saveRecipe(){
       const created = toApp(data);
       await signPhotoUrls([created]);
       recipes.unshift(created);
+      const parentId = document.getElementById("useInPicker").value;
+      if(parentId) await attachAsComponent(parentId, id);
     }
     document.getElementById("addOverlay").classList.add("hidden");
     editingRecipeId = null;
@@ -1045,6 +1056,126 @@ async function saveRecipe(){
 }
 
 // ---------- Detail view ----------
+// ---------- Sub-recipes ----------
+// Does recipe `fromId` contain `targetId` somewhere in its parts? (used to stop loops like A -> B -> A)
+function reaches(fromId, targetId, seen){
+  seen = seen || new Set();
+  if(fromId === targetId) return true;
+  if(seen.has(fromId)) return false;
+  seen.add(fromId);
+  const r = recipes.find(x=>x.id===fromId);
+  return !!r && (r.components||[]).some(c=>reaches(c.id, targetId, seen));
+}
+function attachableRecipes(){
+  const attached = new Set(formComponents.map(c=>c.id));
+  return recipes.filter(r=>r.id!==editingRecipeId && !attached.has(r.id) && !(editingRecipeId && reaches(r.id, editingRecipeId)))
+                .slice().sort((a,b)=>(a.title||"").localeCompare(b.title||""));
+}
+function renderComponentForm(){
+  const rows = document.getElementById("componentRows");
+  rows.innerHTML = formComponents.map((c,i)=>{
+    const rec = recipes.find(x=>x.id===c.id);
+    return `<div class="comp-row" data-i="${i}">
+      <span class="comp-title">${escapeHtml(rec ? rec.title : "(recipe no longer exists)")}</span>
+      <input class="comp-label" maxlength="30" placeholder="Label, e.g. Filling (optional)" value="${escapeAttr(c.label||"")}">
+      <button type="button" class="comp-btn" data-act="up" title="Move up" ${i===0?"disabled":""}>↑</button>
+      <button type="button" class="comp-btn" data-act="down" title="Move down" ${i===formComponents.length-1?"disabled":""}>↓</button>
+      <button type="button" class="comp-btn" data-act="remove" title="Remove">✕</button>
+    </div>`;
+  }).join("");
+  const opts = attachableRecipes();
+  const picker = document.getElementById("componentPicker");
+  picker.innerHTML = `<option value="">${opts.length ? "Choose a recipe to attach…" : "No other recipes to attach yet"}</option>` +
+    opts.map(r=>`<option value="${escapeAttr(r.id)}">${escapeHtml(r.title||"Untitled")}</option>`).join("");
+  document.getElementById("addComponentBtn").disabled = !opts.length || formComponents.length >= 12;
+  // "add this as a part of…" only makes sense for a brand-new recipe
+  const useIn = document.getElementById("useInField");
+  useIn.classList.toggle("hidden", !!editingRecipeId || !recipes.length);
+  const up = document.getElementById("useInPicker");
+  const keep = up.value;
+  up.innerHTML = `<option value="">— none —</option>` + recipes.slice().sort((a,b)=>(a.title||"").localeCompare(b.title||""))
+    .map(r=>`<option value="${escapeAttr(r.id)}">${escapeHtml(r.title||"Untitled")}</option>`).join("");
+  up.value = keep && recipes.some(r=>r.id===keep) ? keep : "";
+}
+document.getElementById("componentRows").addEventListener("click", (e)=>{
+  const b = e.target.closest("[data-act]"); if(!b) return;
+  const i = Number(b.closest(".comp-row").dataset.i);
+  if(b.dataset.act==="remove") formComponents.splice(i,1);
+  else if(b.dataset.act==="up" && i>0) [formComponents[i-1], formComponents[i]] = [formComponents[i], formComponents[i-1]];
+  else if(b.dataset.act==="down" && i<formComponents.length-1) [formComponents[i+1], formComponents[i]] = [formComponents[i], formComponents[i+1]];
+  renderComponentForm();
+});
+document.getElementById("componentRows").addEventListener("input", (e)=>{
+  if(!e.target.classList.contains("comp-label")) return;
+  const i = Number(e.target.closest(".comp-row").dataset.i);
+  if(formComponents[i]) formComponents[i].label = e.target.value;
+});
+document.getElementById("addComponentBtn").addEventListener("click", ()=>{
+  const id = document.getElementById("componentPicker").value;
+  if(!id || formComponents.length >= 12) return;
+  formComponents.push({id, label:""});
+  renderComponentForm();
+});
+
+// Adding a new recipe as a part of an existing one: attach it to that recipe once the new one is saved.
+async function attachAsComponent(parentId, childId){
+  const parent = recipes.find(x=>x.id===parentId);
+  if(!parent) return;
+  const comps = (parent.components||[]).slice();
+  if(comps.some(c=>c.id===childId) || comps.length >= 12 || reaches(childId, parentId)) return;
+  comps.push({id:childId, label:""});
+  const { error } = await sb.from("recipes").update({components: comps}).eq("id", parentId);
+  if(error){ alert(`Saved, but couldn't attach it to "${parent.title}": ${error.message}`); return; }
+  parent.components = comps;
+}
+
+// Grouped display: each attached recipe appears as its own block under the main one.
+// "4" -> "4 servings", but "2 cups" or "1 loaf" stay as written
+function servingsText(s){
+  s = String(s).trim();
+  return /^\d+(\s*[-–]\s*\d+)?$/.test(s) ? s + " servings" : s;
+}
+function buildIngHtml(r){
+  return (r.ingredients||[]).map(ing=>{
+    let qtyLabel = "";
+    if(ing.quantity != null && ing.unit){
+      const conv = convert(ing.quantity, ing.unit, unitSystem);
+      if(ing.estimated) conv.qty = roundEstimate(conv.qty);   // a guess shouldn't look precise (not "7.05 oz")
+      const u = unitText(conv.unit, conv.qty);
+      qtyLabel = formatQty(conv.qty, !METRIC_UNITS.includes(conv.unit)) + (u ? " " + u : "");
+    } else if(ing.quantity != null){
+      qtyLabel = formatQty(ing.quantity);
+    }
+    if(ing.estimated && qtyLabel) qtyLabel = "~" + qtyLabel;
+    const name = ingredientLabel(ing);
+    return `<li><span class="ing-qty">${escapeHtml(qtyLabel)}</span><span>${escapeHtml(name || ing.raw || "")}</span></li>`;
+  }).join("");
+}
+function buildStepsHtml(r){
+  return (r.instructions||[]).map((s,i)=>`<li><span class="step-badge">${i+1}</span><span>${escapeHtml(convertTempText(s, unitSystem))}</span></li>`).join("");
+}
+function subRecipesHtml(r, seen, depth){
+  seen = new Set(seen || []); seen.add(r.id);
+  return (r.components||[]).map(c=>({c, rec: recipes.find(x=>x.id===c.id)}))
+    .filter(x=>x.rec && !seen.has(x.rec.id))
+    .map(({c, rec})=>{
+      const bits = [];
+      if(rec.servings) bits.push(servingsText(rec.servings));
+      if(cleanTimeText(rec.totalTime)) bits.push(cleanTimeText(rec.totalTime));
+      const nested = depth < 2 ? subRecipesHtml(rec, seen, depth+1) : "";
+      return `<section class="sub-recipe">
+        ${c.label ? `<div class="sub-label">${escapeHtml(c.label)}</div>` : ""}
+        <div class="sub-head"><h3 class="display">${escapeHtml(rec.title||"Untitled recipe")}</h3>
+          <button type="button" class="link-btn" data-open="${escapeAttr(rec.id)}">Open recipe →</button></div>
+        ${bits.length ? `<div class="sub-meta">${escapeHtml(bits.join(" · "))}</div>` : ""}
+        <h4>Ingredients</h4><ul class="ing-list">${buildIngHtml(rec)}</ul>
+        <h4>Steps</h4><ol class="steps-list">${buildStepsHtml(rec)}</ol>
+        ${rec.notes ? `<div class="notes-box" style="margin-top:12px;">${escapeHtml(rec.notes)}</div>` : ""}
+        ${nested}
+      </section>`;
+    }).join("");
+}
+
 function openDetail(id){
   const r = recipes.find(x=>x.id===id);
   if(!r) return;
@@ -1061,25 +1192,13 @@ function openDetail(id){
          <span style="font-size:13px; font-weight:700; color:var(--peach-ink);">+ Add a photo</span>
        </div>`;
 
-  const ingHtml = (r.ingredients||[]).map(ing=>{
-    let qtyLabel = "";
-    if(ing.quantity != null && ing.unit){
-      const conv = convert(ing.quantity, ing.unit, unitSystem);
-      if(ing.estimated) conv.qty = roundEstimate(conv.qty);   // a guess shouldn't look precise (not "7.05 oz")
-      const u = unitText(conv.unit, conv.qty);
-      qtyLabel = formatQty(conv.qty, !METRIC_UNITS.includes(conv.unit)) + (u ? " " + u : "");
-    } else if(ing.quantity != null){
-      qtyLabel = formatQty(ing.quantity);
-    }
-    if(ing.estimated && qtyLabel) qtyLabel = "~" + qtyLabel;
-    const name = ingredientLabel(ing);
-    return `<li><span class="ing-qty">${escapeHtml(qtyLabel)}</span><span>${escapeHtml(name || ing.raw || "")}</span></li>`;
-  }).join("");
-
-  const stepsHtml = (r.instructions||[]).map((s,i)=>`<li><span class="step-badge">${i+1}</span><span>${escapeHtml(convertTempText(s, unitSystem))}</span></li>`).join("");
+  const ingHtml = buildIngHtml(r);
+  const stepsHtml = buildStepsHtml(r);
+  const subsHtml = subRecipesHtml(r, null, 0);
+  const partOf = recipes.filter(x=>(x.components||[]).some(c=>c.id===r.id));
 
   const metaBits = [];
-  if(r.servings) metaBits.push(`${r.servings} servings`);
+  if(r.servings) metaBits.push(servingsText(r.servings));
   if(cleanTimeText(r.totalTime)) metaBits.push(cleanTimeText(r.totalTime));
   if(r.calories!=null) metaBits.push(`${r.caloriesEstimated?"~":""}${r.calories} cal per serving${r.caloriesEstimated?" (AI estimate)":""}`);
 
@@ -1092,6 +1211,7 @@ function openDetail(id){
           <div class="detail-tags"><span class="pill" style="background:${col.bg};color:${col.ink}">${escapeHtml(r.category||"Other")}</span>${(r.genres||[]).map(g=>`<span class="genre-tag">${escapeHtml(g)}</span>`).join("")}</div>
           <h2 class="display" style="font-size:26px; margin:4px 0 0;">${escapeHtml(r.title||"Untitled recipe")}</h2>
           ${metaBits.length ? `<div class="detail-meta-row">${metaBits.map(escapeHtml).join(" · ")}</div>` : ""}
+          ${partOf.length ? `<div class="part-of">Part of: ${partOf.map(p=>`<button type="button" class="link-btn" data-open="${escapeAttr(p.id)}">${escapeHtml(p.title||"Untitled")}</button>`).join(", ")}</div>` : ""}
         </div>
         <div style="display:flex; gap:8px;">
           <button class="icon-btn" id="printRecipeBtn" title="Print">🖨️</button>
@@ -1112,10 +1232,16 @@ function openDetail(id){
         <ol class="steps-list">${stepsHtml}</ol>
       </div>
 
+      ${subsHtml ? `<div class="detail-section"><h3>Included recipes</h3>${subsHtml}</div>` : ""}
+
       ${r.notes ? `<div class="detail-section"><h3>Notes</h3><div class="notes-box">${escapeHtml(r.notes)}</div></div>` : ""}
       ${r.sourceUrl ? `<div class="detail-section"><a class="source-link" href="${escapeAttr(r.sourceUrl)}" target="_blank" rel="noopener">View original source →</a></div>` : ""}
     </div>
   `;
+  document.getElementById("detailModalInner").querySelectorAll("[data-open]").forEach(b=>b.addEventListener("click", ()=>{
+    openDetail(b.dataset.open);
+    document.getElementById("detailModalInner").scrollTop = 0;
+  }));
   document.getElementById("closeDetailBtn").addEventListener("click", closeDetail);
   document.getElementById("deleteRecipeBtn").addEventListener("click", ()=>deleteRecipe(id));
   document.getElementById("printRecipeBtn").addEventListener("click", printRecipe);
@@ -1172,13 +1298,20 @@ function closeDetail(){
   document.getElementById("detailOverlay").dataset.recipeId = "";
 }
 async function deleteRecipe(id){
-  if(!confirm("Remove this recipe from your box?")) return;
+  const usedBy = recipes.filter(x=>x.id!==id && (x.components||[]).some(c=>c.id===id));
+  const warn = usedBy.length ? `\n\nIt's also a part of: ${usedBy.map(x=>x.title).join(", ")}. It will be removed from there too.` : "";
+  if(!confirm("Remove this recipe from your box?" + warn)) return;
   try{
     const r = recipes.find(x=>x.id===id);
     const { error } = await sb.from("recipes").delete().eq("id", id);
     if(error) throw error;
     await removePhoto(r && r.imagePath);
     recipes = recipes.filter(x=>x.id!==id);
+    for(const p of usedBy){
+      const comps = (p.components||[]).filter(c=>c.id!==id);
+      const { error: cerr } = await sb.from("recipes").update({components: comps}).eq("id", p.id);
+      if(!cerr) p.components = comps;
+    }
     closeDetail();
     renderTabs(); renderGrid();
   }catch(e){ alert("Couldn't delete that recipe — try again."); }

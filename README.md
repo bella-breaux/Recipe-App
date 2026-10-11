@@ -110,6 +110,16 @@ amounts guessed from a video are only rough. Instagram sometimes blocks download
 login; see `YTDLP_COOKIES_BROWSER` in `.env.example`. Only import posts for your own personal use,
 and note that downloading from Instagram may go against its terms of service.
 
+## Sub-recipes (parts of a recipe)
+
+A recipe can include other recipes, e.g. a Lemon Meringue Cake that includes Lemon Curd and Swiss Meringue.
+
+- Open a recipe's edit form and use **Parts of this recipe** to attach saved recipes. Give each a label, and reorder with the arrows.
+- When saving a *new* recipe (such as the lemon curd), choose **Add this as a part of another recipe** to attach it straight away.
+- The parent's detail view groups each part under **Included recipes**, and each part shows a **Part of** link back to its parent. Cards show "+N parts".
+- Parts are linked, not copied, so editing the curd updates every recipe that uses it. Deleting a recipe removes it from parents that use it (you get a warning first).
+- Calories and shopping lists are not combined across parts.
+
 ## Moving recipes from the old local version
 
 If you used the earlier version that saved to `Documents\Recipes`, run this once
