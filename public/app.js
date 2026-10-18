@@ -23,9 +23,10 @@ const UNIT_LABEL = {cup:"cup",tbsp:"tbsp",tsp:"tsp",fl_oz:"fl oz",oz:"oz",lb:"lb
 let recipes = [];
 let categories = DEFAULT_CATEGORIES.slice();
 let activeCategory = "All";
-let activeGenre = null;
+let activeGenres = [];    // genres ticked in the filter dropdown (lowercase); empty = show all
 let formGenres = [];
 let formComponents = [];   // sub-recipes attached in the form: [{id, label}]       // genres ticked in the add/edit form
+let genreList = null;      // your saved, ordered genre list (null = the defaults)
 let extraGenres = [];      // custom genres added this session (they persist once a recipe uses them)
 let searchTerm = "";
 let unitSystem = "us";
@@ -85,11 +86,15 @@ async function handleAuthChange(event, session){
     if(window.Themes) Themes.attach(sb, currentUser.id).catch(()=>{});
     await loadCategories();
     await loadRecipes();
+    await loadCreations();
   } else {
     currentUser = null;
     if(window.Themes) Themes.detach();
     recipes = [];
+    creations = [];
+    renderGallery();
     categories = DEFAULT_CATEGORIES.slice();
+    genreList = null;
     activeCategory = "All";
     loadError = "";
     closeDetail();
@@ -221,18 +226,24 @@ function toApp(row){
     sourceUrl: row.source_url,
     imagePath: row.image_path,
     imageUrl: null,        // filled in by signPhotoUrls()
+    photoPaths: Array.isArray(row.photos) ? row.photos : [],   // extra photos (the cover is imagePath)
+    photoUrls: [],
     createdAt: row.created_at
   };
 }
 // Photos are private, so each one is shown through a temporary signed link.
 async function signPhotoUrls(list){
-  const paths = list.filter(r=>r.imagePath).map(r=>r.imagePath);
+  const paths = [];
+  list.forEach(r=>{ if(r.imagePath) paths.push(r.imagePath); (r.photoPaths||[]).forEach(p=>paths.push(p)); });
   if(!paths.length) return;
   const { data, error } = await sb.storage.from(PHOTO_BUCKET).createSignedUrls(paths, 21600);
   if(error || !data) return;
   const byPath = {};
   data.forEach(d=>{ if(d.signedUrl) byPath[d.path] = d.signedUrl; });
-  list.forEach(r=>{ if(r.imagePath) r.imageUrl = byPath[r.imagePath] || null; });
+  list.forEach(r=>{
+    if(r.imagePath) r.imageUrl = byPath[r.imagePath] || null;
+    r.photoUrls = (r.photoPaths||[]).map(p=>byPath[p] || null);
+  });
 }
 function photoExt(type){
   return type === "image/png" ? "png" : type === "image/webp" ? "webp" : type === "image/gif" ? "gif" : "jpg";
@@ -260,10 +271,11 @@ async function downloadRemoteImage(url){
 
 async function loadCategories(){
   try{
-    const { data, error } = await sb.from("category_lists").select("list").maybeSingle();
+    const { data, error } = await sb.from("category_lists").select("list, genres").maybeSingle();
     if(error) throw error;
     categories = (data && Array.isArray(data.list) && data.list.length) ? data.list : DEFAULT_CATEGORIES.slice();
-  }catch(e){ categories = DEFAULT_CATEGORIES.slice(); }
+    genreList = (data && Array.isArray(data.genres)) ? data.genres : null;
+  }catch(e){ categories = DEFAULT_CATEGORIES.slice(); genreList = null; }
   renderTabs();
   fillCategorySelect();
 }
@@ -355,7 +367,7 @@ function fillCategorySelect(){
 // ---------- Grid ----------
 // ---------- Genres ----------
 function allGenres(){
-  const list = DEFAULT_GENRES.slice();
+  const list = (genreList || DEFAULT_GENRES).slice();
   const add = g=>{ if(g && !list.some(x=>x.toLowerCase()===g.toLowerCase())) list.push(g); };
   recipes.forEach(r=>(r.genres||[]).forEach(add));
   extraGenres.forEach(add);
@@ -385,26 +397,185 @@ function addCustomGenre(){
   if(!formGenres.some(x=>x.toLowerCase()===existing.toLowerCase()) && formGenres.length < 12) formGenres.push(existing);
   input.value = "";
   renderGenreChips();
+  const base = (genreList || DEFAULT_GENRES);
+  if(!base.some(x=>x.toLowerCase()===existing.toLowerCase())) saveGenreList(base.concat(existing)).catch(()=>{});
 }
+
+// ---------- Manage genres (add / delete / reorder, saved to Supabase) ----------
+async function saveGenreList(list){
+  const { error } = await sb.from("category_lists").upsert({ user_id: currentUser.id, genres: list }, { onConflict: "user_id" });
+  if(error) throw error;
+  genreList = list.slice();
+}
+function renderGenreManager(){
+  const list = allGenres();
+  const box = document.getElementById("genreManageList");
+  box.innerHTML = list.map((g,i)=>{
+    const n = recipes.filter(r=>(r.genres||[]).some(x=>x.toLowerCase()===g.toLowerCase())).length;
+    return `<div class="genre-manage-row" data-i="${i}">
+      <span class="genre-manage-name">${escapeHtml(g)}</span>
+      <span class="tab-count" title="Recipes using this genre">${n}</span>
+      <button type="button" class="gm-btn" data-act="up" title="Move up" ${i===0?"disabled":""}>↑</button>
+      <button type="button" class="gm-btn" data-act="down" title="Move down" ${i===list.length-1?"disabled":""}>↓</button>
+      <button type="button" class="ing-remove" data-act="del" title="Delete genre">✕</button>
+    </div>`;
+  }).join("") || '<p class="hint">No genres yet — add one below.</p>';
+}
+function refreshGenreViews(){
+  renderGenreManager();
+  renderGenreChips();
+  renderGrid();
+}
+async function commitGenres(list){
+  try{ await saveGenreList(list); }
+  catch(e){ alert("Couldn't save your genres — try again."); }
+  refreshGenreViews();
+}
+function openGenreManager(){
+  document.getElementById("genreOverlay").classList.remove("hidden");
+  renderGenreManager();
+}
+function closeGenreManager(){ document.getElementById("genreOverlay").classList.add("hidden"); }
+document.getElementById("manageGenresFormBtn").addEventListener("click", openGenreManager);
+document.getElementById("closeGenreBtn").addEventListener("click", closeGenreManager);
+document.getElementById("genreOverlay").addEventListener("click", e=>{ if(e.target.id==="genreOverlay") closeGenreManager(); });
+document.getElementById("genreManageList").addEventListener("click", async (e)=>{
+  const b = e.target.closest("[data-act]");
+  if(!b) return;
+  const list = allGenres();
+  const i = +b.closest(".genre-manage-row").dataset.i;
+  const g = list[i];
+  if(b.dataset.act === "up" && i > 0){ [list[i-1], list[i]] = [list[i], list[i-1]]; return commitGenres(list); }
+  if(b.dataset.act === "down" && i < list.length-1){ [list[i+1], list[i]] = [list[i], list[i+1]]; return commitGenres(list); }
+  if(b.dataset.act === "del"){
+    const using = recipes.filter(r=>(r.genres||[]).some(x=>x.toLowerCase()===g.toLowerCase()));
+    const msg = using.length
+      ? `Delete "${g}"? It will be removed from ${using.length} recipe${using.length===1?"":"s"}.`
+      : `Delete "${g}"?`;
+    if(!confirm(msg)) return;
+    try{
+      for(const r of using){
+        const next = r.genres.filter(x=>x.toLowerCase()!==g.toLowerCase());
+        const { error } = await sb.from("recipes").update({ genres: next }).eq("id", r.id);
+        if(error) throw error;
+        r.genres = next;
+      }
+    }catch(err){ alert("Couldn't remove that genre from every recipe — try again."); refreshGenreViews(); return; }
+    formGenres = formGenres.filter(x=>x.toLowerCase()!==g.toLowerCase());
+    extraGenres = extraGenres.filter(x=>x.toLowerCase()!==g.toLowerCase());
+    activeGenres = activeGenres.filter(x=>x!==g.toLowerCase());
+    return commitGenres(list.filter((_,j)=>j!==i));
+  }
+});
+function addManagedGenre(){
+  const input = document.getElementById("genreManageInput");
+  const g = input.value.trim().replace(/\s+/g," ").slice(0,30);
+  if(!g) return;
+  const list = allGenres();
+  input.value = "";
+  if(list.some(x=>x.toLowerCase()===g.toLowerCase())) return;
+  commitGenres(list.concat(g));
+}
+document.getElementById("genreManageAddBtn").addEventListener("click", addManagedGenre);
+document.getElementById("genreManageInput").addEventListener("keydown", e=>{ if(e.key==="Enter"){ e.preventDefault(); addManagedGenre(); } });
+document.getElementById("genreSortBtn").addEventListener("click", ()=>{
+  commitGenres(allGenres().sort((a,b)=>a.localeCompare(b, undefined, {sensitivity:"base"})));
+});
+document.getElementById("genreResetBtn").addEventListener("click", ()=>{
+  if(!confirm("Reset the order to the original list? Your own genres stay, added at the end.")) return;
+  const list = DEFAULT_GENRES.slice();
+  allGenres().forEach(g=>{ if(!list.some(x=>x.toLowerCase()===g.toLowerCase())) list.push(g); });
+  commitGenres(list);
+});
 document.getElementById("addGenreBtn").addEventListener("click", addCustomGenre);
 document.getElementById("newGenreInput").addEventListener("keydown", (e)=>{ if(e.key==="Enter"){ e.preventDefault(); addCustomGenre(); } });
 
-// The filter row above the recipes lists only genres that some recipe uses.
-function renderGenreFilter(){
-  const el = document.getElementById("genreFilter");
+// Genre filter: a dropdown with search, Select all / Clear and a checkbox per genre.
+// Nothing ticked = show every recipe. Ticked = show recipes with ANY of the ticked genres.
+let genreFilterOpen = false;
+let genreFilterSearch = "";
+function usedGenres(){
   const used = [];
   recipes.forEach(r=>(r.genres||[]).forEach(g=>{ if(!used.some(x=>x.toLowerCase()===g.toLowerCase())) used.push(g); }));
-  if(activeGenre && !used.includes(activeGenre)) activeGenre = null;
-  if(!used.length){ el.classList.add("hidden"); el.innerHTML = ""; return; }
-  el.classList.remove("hidden");
-  el.innerHTML = `<button type="button" class="chip ${activeGenre?"":"on"}" data-gfilter="">All genres</button>` +
-    used.map(g=>`<button type="button" class="chip ${activeGenre===g?"on":""}" data-gfilter="${escapeAttr(g)}">${escapeHtml(g)}</button>`).join("");
+  const order = allGenres().map(x=>x.toLowerCase());
+  return used.sort((a,b)=>order.indexOf(a.toLowerCase()) - order.indexOf(b.toLowerCase()));
 }
-document.getElementById("genreFilter").addEventListener("click", (e)=>{
-  const b = e.target.closest("[data-gfilter]");
-  if(!b) return;
-  activeGenre = b.dataset.gfilter || null;
+function renderGenreFilter(){
+  const el = document.getElementById("genreFilter");
+  const used = usedGenres();
+  const usedLc = used.map(g=>g.toLowerCase());
+  activeGenres = activeGenres.filter(g=>usedLc.includes(g));
+  const n = activeGenres.length;
+  el.classList.remove("hidden");
+  el.innerHTML = `
+    <div class="gf-wrap">
+      <button type="button" class="gf-toggle ${n?"on":""}" data-gtoggle aria-expanded="${genreFilterOpen}">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></svg>
+        Genres${n?` <span class="gf-count">${n}</span>`:""} <span class="gf-caret">▾</span>
+      </button>
+      <div class="gf-pop ${genreFilterOpen?"":"hidden"}">
+        <div class="gf-search">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+          <input type="text" id="gfSearchInput" placeholder="Search genres" value="${escapeAttr(genreFilterSearch)}">
+        </div>
+        <div class="gf-actions">
+          <button type="button" data-gall>Select all</button>
+          <button type="button" data-gclear>Clear</button>
+        </div>
+        <div class="gf-list">
+          ${used.length ? used.map(g=>`<label class="gf-item" data-gname="${escapeAttr(g.toLowerCase())}">
+            <input type="checkbox" value="${escapeAttr(g.toLowerCase())}" ${activeGenres.includes(g.toLowerCase())?"checked":""}>
+            <span>${escapeHtml(g)}</span></label>`).join("")
+          : '<p class="hint" style="margin:4px 2px;">None of your recipes have a genre yet.</p>'}
+        </div>
+        <button type="button" class="gf-edit" data-gmanage>🏷 Edit genres…</button>
+      </div>
+    </div>
+    ${n ? `<button type="button" class="gf-reset" data-gclear>Clear filter</button>` : ""}`;
+  applyGenreSearch();
+}
+function applyGenreSearch(){
+  const q = genreFilterSearch.trim().toLowerCase();
+  document.querySelectorAll("#genreFilter .gf-item").forEach(it=>{
+    it.classList.toggle("hidden", !!q && !it.dataset.gname.includes(q));
+  });
+}
+const genreFilterEl = document.getElementById("genreFilter");
+genreFilterEl.addEventListener("click", (e)=>{
+  if(e.target.closest("[data-gmanage]")){ genreFilterOpen = false; renderGenreFilter(); openGenreManager(); return; }
+  if(e.target.closest("[data-gtoggle]")){
+    genreFilterOpen = !genreFilterOpen;
+    if(!genreFilterOpen) genreFilterSearch = "";
+    renderGenreFilter();
+    if(genreFilterOpen){ const i = document.getElementById("gfSearchInput"); if(i) i.focus(); }
+    return;
+  }
+  if(e.target.closest("[data-gall]")){
+    // "Select all" ticks every genre currently shown (respects the search box)
+    const shown = Array.from(document.querySelectorAll("#genreFilter .gf-item:not(.hidden) input")).map(i=>i.value);
+    shown.forEach(g=>{ if(!activeGenres.includes(g)) activeGenres.push(g); });
+    renderGrid(); return;
+  }
+  if(e.target.closest("[data-gclear]")){ activeGenres = []; renderGrid(); return; }
+});
+genreFilterEl.addEventListener("change", (e)=>{
+  const cb = e.target.closest(".gf-item input");
+  if(!cb) return;
+  if(cb.checked){ if(!activeGenres.includes(cb.value)) activeGenres.push(cb.value); }
+  else activeGenres = activeGenres.filter(g=>g!==cb.value);
   renderGrid();
+});
+genreFilterEl.addEventListener("input", (e)=>{
+  if(e.target.id !== "gfSearchInput") return;
+  genreFilterSearch = e.target.value;
+  applyGenreSearch();
+});
+document.addEventListener("click", (e)=>{
+  if(!e.target.isConnected) return; // clicked something we just re-drew inside the menu
+  if(genreFilterOpen && !e.target.closest("#genreFilter .gf-wrap")){ genreFilterOpen = false; genreFilterSearch = ""; renderGenreFilter(); }
+});
+document.addEventListener("keydown", (e)=>{
+  if(e.key === "Escape" && genreFilterOpen){ genreFilterOpen = false; genreFilterSearch = ""; renderGenreFilter(); }
 });
 
 function renderGrid(){
@@ -413,7 +584,7 @@ function renderGrid(){
   renderGenreFilter();
   let list = recipes;
   if(activeCategory !== "All") list = list.filter(r=>r.category === activeCategory);
-  if(activeGenre) list = list.filter(r=>(r.genres||[]).includes(activeGenre));
+  if(activeGenres.length) list = list.filter(r=>(r.genres||[]).some(g=>activeGenres.includes(g.toLowerCase())));
   if(searchTerm.trim()){
     const q = searchTerm.trim().toLowerCase();
     list = list.filter(r=>{
@@ -457,7 +628,7 @@ function cardHtml(r){
 }
 
 document.getElementById("searchInput").addEventListener("input", e=>{
-  searchTerm = e.target.value; renderGrid();
+  searchTerm = e.target.value; renderGrid(); renderGallery();
 });
 document.getElementById("unitUsBtn").addEventListener("click", ()=>setUnitSystem("us"));
 document.getElementById("unitMetricBtn").addEventListener("click", ()=>setUnitSystem("metric"));
@@ -821,7 +992,8 @@ function normalizeRecipe(data){
     servings: String(data.servings||"").trim(),
     totalTime: cleanTimeText(data.totalTime),
     components: (Array.isArray(data.components) ? data.components : []).filter(c=>c && typeof c.id==="string").map(c=>({id:c.id, label:String(c.label||"").slice(0,30)})).slice(0,12),
-    genres: (Array.isArray(data.genres) ? data.genres : []).map(g=>String(g||"").trim().slice(0,30)).filter(Boolean).slice(0,12),
+    genres: (Array.isArray(data.genres) ? data.genres : []).map(g=>String(g||"").trim().slice(0,30)).filter(Boolean)
+      .filter(g=>!genreList || allGenres().some(x=>x.toLowerCase()===g.toLowerCase())).slice(0,12),
     calories: (Number.isFinite(Number(data.calories)) && data.calories!==null && data.calories!=="" && Number(data.calories)>=0) ? Math.round(Number(data.calories)) : null,
     caloriesEstimated: !!data.caloriesEstimated,
     category: categories.includes(data.category) ? data.category : (DEFAULT_CATEGORIES.includes(data.category) ? data.category : "Other"),
@@ -832,7 +1004,69 @@ function normalizeRecipe(data){
 }
 
 // ---------- Calories ----------
+// ---------- Photos in the add/edit form ----------
+// Each item: {path, url} (already saved), {blob, url} (new upload) or {remote, url} (photo found on an imported page).
+// The first photo is the cover.
+const MAX_PHOTOS = 12;
+let formPhotos = [];
+let removedPhotoPaths = [];
+function renderFormPhotos(){
+  const wrap = document.getElementById("formPhotos");
+  if(!wrap) return;
+  wrap.innerHTML = formPhotos.map((ph,i)=>`
+    <div class="fp-item ${i===0?"cover":""}" data-i="${i}">
+      <img src="${escapeAttr(ph.url)}" alt="">
+      ${i===0 ? '<span class="fp-badge">Cover</span>' : '<button type="button" class="fp-cover" data-act="cover" title="Use as cover">★ Cover</button>'}
+      <button type="button" class="fp-remove" data-act="remove" title="Remove photo">✕</button>
+    </div>`).join("") +
+    (formPhotos.length < MAX_PHOTOS ? `<button type="button" class="fp-add" id="fpAddBtn"><span>＋</span>Add photos</button>` : "");
+}
+function addFormPhotoFiles(files){
+  Array.from(files||[]).forEach(f=>{
+    if(formPhotos.length >= MAX_PHOTOS) return;
+    if(!PHOTO_TYPES.includes((f.type||"").toLowerCase())) return;
+    formPhotos.push({ blob: f, url: URL.createObjectURL(f) });
+  });
+  renderFormPhotos();
+}
+document.getElementById("formPhotos").addEventListener("click", (e)=>{
+  if(e.target.closest("#fpAddBtn")){ document.getElementById("formPhotoInput").click(); return; }
+  const b = e.target.closest("[data-act]");
+  if(!b) return;
+  const i = +b.closest(".fp-item").dataset.i;
+  if(b.dataset.act === "remove"){
+    const [ph] = formPhotos.splice(i,1);
+    if(ph.path) removedPhotoPaths.push(ph.path);
+  } else if(b.dataset.act === "cover"){
+    const [ph] = formPhotos.splice(i,1);
+    formPhotos.unshift(ph);
+  }
+  renderFormPhotos();
+});
+document.getElementById("formPhotoInput").addEventListener("change", (e)=>{
+  addFormPhotoFiles(e.target.files);
+  e.target.value = "";
+});
+// Upload new photos and return the ordered list of storage paths. Newly uploaded paths are pushed into `uploaded`.
+async function saveFormPhotos(recipeId, uploaded){
+  const paths = [];
+  for(const ph of formPhotos){
+    if(ph.path){ paths.push(ph.path); continue; }
+    let blob = ph.blob;
+    if(!blob && ph.remote){
+      try{ blob = await downloadRemoteImage(ph.remote); }catch(e){ continue; }  // a page's photo is optional
+    }
+    if(!blob) continue;
+    try{
+      const path = await uploadPhoto(recipeId, blob);
+      uploaded.push(path); paths.push(path);
+    }catch(e){ if(ph.blob) throw e; }   // a photo you chose must work; a page's photo can be skipped
+  }
+  return paths;
+}
+
 let calEstimated = false;
+let calSourceNote = "";
 function readCalories(){
   const v = document.getElementById("pCalories").value.trim();
   if(v==="") return null;
@@ -843,8 +1077,8 @@ function updateCalHint(){
   const el = document.getElementById("calHint");
   if(!el) return;
   const has = readCalories()!==null;
-  el.textContent = !has ? "Leave blank and we'll make an estimate with AI when you save."
-    : (calEstimated ? "AI estimate — edit it if you know the real number." : "");
+  el.textContent = !has ? "Leave blank and we'll estimate it when you save."
+    : (calEstimated ? (calSourceNote || "Estimate — edit it if you know the real number.") : "");
 }
 document.getElementById("pCalories").addEventListener("input", ()=>{ calEstimated = false; updateCalHint(); });
 async function estimateCalories(fields, timeoutMs){
@@ -853,10 +1087,15 @@ async function estimateCalories(fields, timeoutMs){
   try{
     const data = await fetchJson("/api/ai/estimate-calories", {
       method:"POST", headers:{"Content-Type":"application/json"}, signal: ctrl.signal,
-      body: JSON.stringify({title: fields.title, servings: fields.servings, ingredients: (fields.ingredients||[]).map(i=>i.raw||i.name)})
+      body: JSON.stringify({title: fields.title, servings: fields.servings,
+        ingredients: (fields.ingredients||[]).map(i=>({quantity:i.quantity, unit:i.unit, name:i.name, raw:i.raw||i.name}))})
     });
     const n = Math.round(Number(data && data.caloriesPerServing));
-    return (Number.isFinite(n) && n>0 && n<=5000) ? n : null;
+    if(!(Number.isFinite(n) && n>0 && n<=5000)) return null;
+    calSourceNote = data.source === "usda"
+      ? "Estimated from USDA nutrition data" + (data.skipped && data.skipped.length ? ` (couldn't match: ${data.skipped.slice(0,4).join(", ")}${data.skipped.length>4?"…":""})` : "") + " — edit it if you know the real number."
+      : "AI estimate — edit it if you know the real number.";
+    return n;
   } finally { clearTimeout(timer); }
 }
 document.getElementById("estimateCalBtn").addEventListener("click", async ()=>{
@@ -875,6 +1114,18 @@ document.getElementById("estimateCalBtn").addEventListener("click", async ()=>{
 
 function showPreview(recipe){
   fillCategorySelect();
+  removedPhotoPaths = [];
+  const editing = editingRecipeId ? recipes.find(x=>x.id===editingRecipeId) : null;
+  if(editing){
+    formPhotos = [];
+    if(editing.imagePath) formPhotos.push({ path: editing.imagePath, url: editing.imageUrl || "" });
+    (editing.photoPaths||[]).forEach((p,i)=>formPhotos.push({ path: p, url: (editing.photoUrls||[])[i] || "" }));
+  } else if(pendingImageBlob){
+    formPhotos = [{ blob: pendingImageBlob, url: URL.createObjectURL(pendingImageBlob) }];
+  } else if(pendingRemoteImageUrl){
+    formPhotos = [{ remote: pendingRemoteImageUrl, url: pendingRemoteImageUrl }];
+  } else formPhotos = [];
+  renderFormPhotos();
   document.getElementById("pTitle").value = recipe.title;
   document.getElementById("pCategory").value = recipe.category;
   document.getElementById("pServings").value = recipe.servings;
@@ -952,7 +1203,8 @@ function addStepRow(text){
   const row = document.createElement("div");
   row.className = "step-row";
   const num = wrap.children.length + 1;
-  row.innerHTML = `<div class="step-num">${num}</div><textarea>${escapeHtml(text||"")}</textarea>`;
+  row.innerHTML = `<div class="step-num">${num}</div><textarea>${escapeHtml(text||"")}</textarea><button type="button" class="ing-remove step-remove" title="Remove step">✕</button>`;
+  row.querySelector(".step-remove").addEventListener("click", ()=>{ row.remove(); renumberSteps(); });
   wrap.appendChild(row);
   renumberSteps();
 }
@@ -1017,28 +1269,34 @@ async function saveRecipe(){
       btn.textContent = "Saving…";
     }
 
+    const uploaded = [];
     if(editingRecipeId){
-      const { data, error } = await sb.from("recipes").update(fields).eq("id", editingRecipeId).select().single();
-      if(error) throw error;
+      if(formPhotos.some(p=>!p.path)) btn.textContent = "Uploading photos…";
+      let paths;
+      try{ paths = await saveFormPhotos(editingRecipeId, uploaded); }
+      catch(e){ for(const p of uploaded) await removePhoto(p); throw e; }
+      btn.textContent = "Saving…";
+      const { data, error } = await sb.from("recipes")
+        .update({ ...fields, image_path: paths[0] || null, photos: paths.slice(1) })
+        .eq("id", editingRecipeId).select().single();
+      if(error){ for(const p of uploaded) await removePhoto(p); throw error; }
+      for(const p of removedPhotoPaths) await removePhoto(p);
+      removedPhotoPaths = [];
       const idx = recipes.findIndex(x=>x.id===editingRecipeId);
       if(idx !== -1){
         const updated = toApp(data);
-        updated.imageUrl = recipes[idx].imageUrl;
+        await signPhotoUrls([updated]);
         recipes[idx] = updated;
       }
     } else {
       const id = crypto.randomUUID();
-      let photo = pendingImageBlob;
-      if(!photo && pendingRemoteImageUrl){
-        try{ photo = await downloadRemoteImage(pendingRemoteImageUrl); }catch(e){ photo = null; } // the page's photo is optional
-      }
-      let photoPath = null;
-      if(photo){
-        try{ photoPath = await uploadPhoto(id, photo); }
-        catch(e){ if(photo === pendingImageBlob) throw e; } // a photo you chose must work; a page's photo can be skipped
-      }
-      const { data, error } = await sb.from("recipes").insert({ id, ...fields, image_path: photoPath }).select().single();
-      if(error){ await removePhoto(photoPath); throw error; }
+      if(formPhotos.length) btn.textContent = "Uploading photos…";
+      let paths;
+      try{ paths = await saveFormPhotos(id, uploaded); }
+      catch(e){ for(const p of uploaded) await removePhoto(p); throw e; }
+      btn.textContent = "Saving…";
+      const { data, error } = await sb.from("recipes").insert({ id, ...fields, image_path: paths[0] || null, photos: paths.slice(1) }).select().single();
+      if(error){ for(const p of uploaded) await removePhoto(p); throw error; }
       const created = toApp(data);
       await signPhotoUrls([created]);
       recipes.unshift(created);
@@ -1200,10 +1458,15 @@ function openDetail(id){
   const metaBits = [];
   if(r.servings) metaBits.push(servingsText(r.servings));
   if(cleanTimeText(r.totalTime)) metaBits.push(cleanTimeText(r.totalTime));
-  if(r.calories!=null) metaBits.push(`${r.caloriesEstimated?"~":""}${r.calories} cal per serving${r.caloriesEstimated?" (AI estimate)":""}`);
+  if(r.calories!=null) metaBits.push(`${r.caloriesEstimated?"~":""}${r.calories} cal per serving${r.caloriesEstimated?" (estimate)":""}`);
 
+  const allShots = r.imageUrl ? [r.imageUrl].concat((r.photoUrls||[]).filter(Boolean)) : [];
+  const gallery = allShots.length > 1
+    ? `<div class="detail-gallery">${allShots.map((u,i)=>`<button type="button" class="dg-thumb ${i===0?"on":""}" data-shot="${escapeAttr(u)}"><img src="${escapeAttr(u)}" alt=""></button>`).join("")}</div>`
+    : "";
   document.getElementById("detailModalInner").innerHTML = `
     ${hero}
+    ${gallery}
     <input type="file" id="detailPhotoInput" accept="image/*" style="display:none">
     <div class="modal-body">
       <div class="detail-top-row">
@@ -1235,6 +1498,7 @@ function openDetail(id){
       ${subsHtml ? `<div class="detail-section"><h3>Included recipes</h3>${subsHtml}</div>` : ""}
 
       ${r.notes ? `<div class="detail-section"><h3>Notes</h3><div class="notes-box">${escapeHtml(r.notes)}</div></div>` : ""}
+      ${recipeCreationsHtml(r)}
       ${r.sourceUrl ? `<div class="detail-section"><a class="source-link" href="${escapeAttr(r.sourceUrl)}" target="_blank" rel="noopener">View original source →</a></div>` : ""}
     </div>
   `;
@@ -1242,6 +1506,16 @@ function openDetail(id){
     openDetail(b.dataset.open);
     document.getElementById("detailModalInner").scrollTop = 0;
   }));
+  document.getElementById("detailModalInner").querySelectorAll("[data-shot]").forEach(b=>b.addEventListener("click", ()=>{
+    const heroImg = document.querySelector("#detailModalInner .detail-hero");
+    if(heroImg) heroImg.src = b.dataset.shot;
+    document.querySelectorAll("#detailModalInner .dg-thumb").forEach(x=>x.classList.toggle("on", x===b));
+  }));
+  document.getElementById("detailModalInner").querySelectorAll("[data-creation]").forEach(b=>b.addEventListener("click", ()=>{
+    closeDetail(); openCreationView(b.dataset.creation);
+  }));
+  const madeBtn = document.getElementById("madeThisBtn");
+  if(madeBtn) madeBtn.addEventListener("click", ()=>{ closeDetail(); openCreationForm(null, id); });
   document.getElementById("closeDetailBtn").addEventListener("click", closeDetail);
   document.getElementById("deleteRecipeBtn").addEventListener("click", ()=>deleteRecipe(id));
   document.getElementById("printRecipeBtn").addEventListener("click", printRecipe);
@@ -1306,14 +1580,20 @@ async function deleteRecipe(id){
     const { error } = await sb.from("recipes").delete().eq("id", id);
     if(error) throw error;
     await removePhoto(r && r.imagePath);
+    for(const p of ((r && r.photoPaths) || [])) await removePhoto(p);
     recipes = recipes.filter(x=>x.id!==id);
     for(const p of usedBy){
       const comps = (p.components||[]).filter(c=>c.id!==id);
       const { error: cerr } = await sb.from("recipes").update({components: comps}).eq("id", p.id);
       if(!cerr) p.components = comps;
     }
+    for(const c of creations.filter(c=>c.recipeIds.includes(id))){
+      const ids = c.recipeIds.filter(x=>x!==id);
+      const { error: gerr } = await sb.from("creations").update({ recipe_ids: ids }).eq("id", c.id);
+      if(!gerr) c.recipeIds = ids;
+    }
     closeDetail();
-    renderTabs(); renderGrid();
+    renderTabs(); renderGrid(); renderGallery();
   }catch(e){ alert("Couldn't delete that recipe — try again."); }
 }
 
@@ -1325,9 +1605,285 @@ document.getElementById("detailOverlay").addEventListener("click", e=>{
 });
 document.addEventListener("keydown", e=>{
   if(e.key === "Escape"){
+    if(!document.getElementById("creationFormOverlay").classList.contains("hidden")){ closeCreationForm(); return; }
+    if(!document.getElementById("creationViewOverlay").classList.contains("hidden")){ closeCreationView(); return; }
     document.getElementById("addOverlay").classList.add("hidden");
     closeDetail();
   }
+});
+
+
+// ---------- Gallery: "My creations" ----------
+let creations = [];
+let currentView = "recipes";
+let creationEditId = null;
+let creationPhotos = [];        // same shape as formPhotos: {path,url} | {blob,url}
+let creationRemovedPaths = [];
+let creationRecipeIds = [];
+
+function toCreation(row){
+  return {
+    id: row.id, title: row.title || "", notes: row.notes || "", madeOn: row.made_on || null,
+    photoPaths: Array.isArray(row.photos) ? row.photos : [], photoUrls: [],
+    recipeIds: Array.isArray(row.recipe_ids) ? row.recipe_ids : [], createdAt: row.created_at
+  };
+}
+async function signCreationUrls(list){
+  const paths = [];
+  list.forEach(c=>c.photoPaths.forEach(p=>paths.push(p)));
+  if(!paths.length) return;
+  const { data, error } = await sb.storage.from(PHOTO_BUCKET).createSignedUrls(paths, 21600);
+  if(error || !data) return;
+  const byPath = {};
+  data.forEach(d=>{ if(d.signedUrl) byPath[d.path] = d.signedUrl; });
+  list.forEach(c=>{ c.photoUrls = c.photoPaths.map(p=>byPath[p] || null); });
+}
+async function loadCreations(){
+  try{
+    const { data, error } = await sb.from("creations").select("*")
+      .order("made_on", { ascending: false, nullsFirst: false }).order("created_at", { ascending: false });
+    if(error) throw error;
+    creations = data.map(toCreation);
+    await signCreationUrls(creations);
+  }catch(e){ creations = []; }
+  renderGallery();
+}
+function creationDateText(c){
+  if(!c.madeOn) return "";
+  const d = new Date(c.madeOn + "T00:00:00");
+  return isNaN(d) ? "" : d.toLocaleDateString(undefined, { month:"short", day:"numeric", year:"numeric" });
+}
+function linkedRecipes(c){ return c.recipeIds.map(id=>recipes.find(r=>r.id===id)).filter(Boolean); }
+
+function setView(view){
+  currentView = view;
+  document.querySelectorAll(".view-tab").forEach(b=>{
+    const on = b.dataset.view === view;
+    b.classList.toggle("active", on); b.setAttribute("aria-selected", on);
+  });
+  document.getElementById("recipesView").classList.toggle("hidden", view !== "recipes");
+  document.getElementById("galleryView").classList.toggle("hidden", view !== "gallery");
+  document.getElementById("searchInput").placeholder = view === "gallery" ? "Search your creations…" : "Search recipes or ingredients…";
+  try{ localStorage.setItem("recipeBoxView", view); }catch(e){}
+  if(view === "gallery") renderGallery();
+}
+document.querySelectorAll(".view-tab").forEach(b=>b.addEventListener("click", ()=>setView(b.dataset.view)));
+try{ if(localStorage.getItem("recipeBoxView") === "gallery") setView("gallery"); }catch(e){}
+
+function renderGallery(){
+  const grid = document.getElementById("galleryGrid");
+  const empty = document.getElementById("galleryEmpty");
+  if(!grid) return;
+  let list = creations;
+  const q = (searchTerm||"").trim().toLowerCase();
+  if(q) list = list.filter(c=>(c.title+" "+c.notes+" "+linkedRecipes(c).map(r=>r.title).join(" ")).toLowerCase().includes(q));
+  document.getElementById("galleryCount").textContent = creations.length
+    ? `${creations.length} creation${creations.length===1?"":"s"} — photos of what you've made, linked to the recipes you used.`
+    : "Photos of what you've made, linked to the recipes you used.";
+  if(!list.length){
+    grid.innerHTML = "";
+    empty.classList.remove("hidden");
+    empty.querySelector(".display").textContent = creations.length ? "Nothing matches" : "No creations yet";
+    empty.querySelector("p").textContent = creations.length ? "Try a different search." : "Made something? Add a photo and link the recipe you used.";
+    return;
+  }
+  empty.classList.add("hidden");
+  grid.innerHTML = list.map(c=>{
+    const cover = c.photoUrls[0];
+    const recs = linkedRecipes(c);
+    return `<button type="button" class="creation-card" data-id="${escapeAttr(c.id)}">
+      ${cover ? `<img src="${escapeAttr(cover)}" alt="" loading="lazy">` : `<div class="recipe-thumb-fallback">📸</div>`}
+      ${c.photoPaths.length > 1 ? `<span class="cc-count">${c.photoPaths.length} photos</span>` : ""}
+      <div class="cc-body">
+        <div class="cc-title">${escapeHtml(c.title || (recs[0] ? recs[0].title : "Untitled"))}</div>
+        <div class="cc-meta">${[creationDateText(c), recs.length ? "🔗 " + recs.map(r=>escapeHtml(r.title)).join(", ") : ""].filter(Boolean).join(" · ")}</div>
+      </div>
+    </button>`;
+  }).join("");
+}
+document.getElementById("galleryGrid").addEventListener("click", e=>{
+  const card = e.target.closest(".creation-card");
+  if(card) openCreationView(card.dataset.id);
+});
+document.getElementById("addCreationBtn").addEventListener("click", ()=>openCreationForm(null));
+
+// Recipe detail: "Your creations" strip + "I made this" button
+function recipeCreationsHtml(r){
+  const mine = creations.filter(c=>c.recipeIds.includes(r.id));
+  return `<div class="detail-section no-print">
+    <h3>Your creations${mine.length ? ` (${mine.length})` : ""}</h3>
+    ${mine.length ? `<div class="detail-gallery" style="padding:0 0 10px;">${mine.map(c=>
+      `<button type="button" class="dg-thumb on" data-creation="${escapeAttr(c.id)}" title="${escapeAttr(c.title || creationDateText(c))}">${c.photoUrls[0] ? `<img src="${escapeAttr(c.photoUrls[0])}" alt="">` : "📸"}</button>`).join("")}</div>` : ""}
+    <button type="button" class="small-add" id="madeThisBtn">📸 I made this — add a photo</button>
+  </div>`;
+}
+
+// ----- viewer -----
+function openCreationView(id){
+  const c = creations.find(x=>x.id===id);
+  if(!c) return;
+  const urls = c.photoUrls.filter(Boolean);
+  const recs = linkedRecipes(c);
+  const inner = document.getElementById("creationViewInner");
+  inner.innerHTML = `
+    ${urls[0] ? `<img class="detail-hero cv-hero" src="${escapeAttr(urls[0])}" alt="">` : `<div class="detail-hero-fallback">📸</div>`}
+    ${urls.length > 1 ? `<div class="detail-gallery">${urls.map((u,i)=>`<button type="button" class="dg-thumb ${i===0?"on":""}" data-shot="${escapeAttr(u)}"><img src="${escapeAttr(u)}" alt=""></button>`).join("")}</div>` : ""}
+    <div class="modal-body">
+      <div class="detail-top-row">
+        <div>
+          <h2 class="display" style="margin:0 0 4px;">${escapeHtml(c.title || (recs[0] ? recs[0].title : "Untitled"))}</h2>
+          ${creationDateText(c) ? `<div class="hint" style="margin:0;">Made ${escapeHtml(creationDateText(c))}</div>` : ""}
+        </div>
+        <div style="display:flex; gap:8px; flex:none;">
+          <button type="button" class="icon-btn" id="editCreationBtn" title="Edit">✏️</button>
+          <button type="button" class="icon-btn" id="deleteCreationBtn" title="Delete">🗑️</button>
+          <button type="button" class="icon-btn" id="closeCreationViewBtn" title="Close">✕</button>
+        </div>
+      </div>
+      ${recs.length ? `<div class="detail-section"><h3>Recipes used</h3><div class="chip-row">${recs.map(r=>
+        `<button type="button" class="chip" data-recipe="${escapeAttr(r.id)}">📖 ${escapeHtml(r.title)} →</button>`).join("")}</div></div>` : ""}
+      ${c.notes ? `<div class="detail-section"><h3>Notes</h3><div class="notes-box">${escapeHtml(c.notes)}</div></div>` : ""}
+    </div>`;
+  inner.querySelectorAll("[data-shot]").forEach(b=>b.addEventListener("click", ()=>{
+    inner.querySelector(".cv-hero").src = b.dataset.shot;
+    inner.querySelectorAll(".dg-thumb").forEach(x=>x.classList.toggle("on", x===b));
+  }));
+  inner.querySelectorAll("[data-recipe]").forEach(b=>b.addEventListener("click", ()=>{ closeCreationView(); openDetail(b.dataset.recipe); }));
+  document.getElementById("closeCreationViewBtn").addEventListener("click", closeCreationView);
+  document.getElementById("editCreationBtn").addEventListener("click", ()=>{ closeCreationView(); openCreationForm(id); });
+  document.getElementById("deleteCreationBtn").addEventListener("click", ()=>deleteCreation(id));
+  document.getElementById("creationViewOverlay").classList.remove("hidden");
+  inner.scrollTop = 0;
+}
+function closeCreationView(){ document.getElementById("creationViewOverlay").classList.add("hidden"); }
+document.getElementById("creationViewOverlay").addEventListener("click", e=>{ if(e.target.id === "creationViewOverlay") closeCreationView(); });
+
+async function deleteCreation(id){
+  const c = creations.find(x=>x.id===id);
+  if(!c || !confirm("Delete this creation and its photos? Your recipes aren't affected.")) return;
+  try{
+    const { error } = await sb.from("creations").delete().eq("id", id);
+    if(error) throw error;
+    for(const p of c.photoPaths) await removePhoto(p);
+    creations = creations.filter(x=>x.id!==id);
+    closeCreationView(); renderGallery();
+  }catch(e){ alert("Couldn't delete that — try again."); }
+}
+
+// ----- add / edit form -----
+function todayIso(){
+  const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().slice(0,10);
+}
+function openCreationForm(id, linkRecipeId){
+  const c = id ? creations.find(x=>x.id===id) : null;
+  creationEditId = c ? c.id : null;
+  creationRemovedPaths = [];
+  creationPhotos = c ? c.photoPaths.map((p,i)=>({ path:p, url:c.photoUrls[i] || "" })) : [];
+  creationRecipeIds = c ? c.recipeIds.filter(rid=>recipes.some(r=>r.id===rid)) : (linkRecipeId ? [linkRecipeId] : []);
+  document.getElementById("creationFormTitle").textContent = c ? "Edit creation" : "Add a creation";
+  document.getElementById("cTitle").value = c ? c.title : "";
+  document.getElementById("cDate").value = c ? (c.madeOn || "") : todayIso();
+  document.getElementById("cNotes").value = c ? c.notes : "";
+  document.getElementById("creationFormMsg").textContent = "";
+  renderCreationPhotos(); renderCreationRecipes();
+  document.getElementById("creationFormOverlay").classList.remove("hidden");
+}
+function closeCreationForm(){ document.getElementById("creationFormOverlay").classList.add("hidden"); creationEditId = null; }
+document.getElementById("closeCreationFormBtn").addEventListener("click", closeCreationForm);
+document.getElementById("cancelCreationBtn").addEventListener("click", closeCreationForm);
+document.getElementById("creationFormOverlay").addEventListener("click", e=>{ if(e.target.id === "creationFormOverlay") closeCreationForm(); });
+
+function renderCreationPhotos(){
+  const wrap = document.getElementById("creationPhotos");
+  wrap.innerHTML = creationPhotos.map((ph,i)=>`
+    <div class="fp-item ${i===0?"cover":""}" data-i="${i}">
+      <img src="${escapeAttr(ph.url)}" alt="">
+      ${i===0 ? '<span class="fp-badge">Cover</span>' : '<button type="button" class="fp-cover" data-act="cover" title="Use as cover">★ Cover</button>'}
+      <button type="button" class="fp-remove" data-act="remove" title="Remove photo">✕</button>
+    </div>`).join("") +
+    (creationPhotos.length < MAX_PHOTOS ? `<button type="button" class="fp-add" data-act="add"><span>＋</span>Add photos</button>` : "");
+}
+document.getElementById("creationPhotos").addEventListener("click", e=>{
+  const b = e.target.closest("[data-act]");
+  if(!b) return;
+  if(b.dataset.act === "add"){ document.getElementById("creationPhotoInput").click(); return; }
+  const i = +b.closest(".fp-item").dataset.i;
+  const [ph] = creationPhotos.splice(i,1);
+  if(b.dataset.act === "remove"){ if(ph.path) creationRemovedPaths.push(ph.path); }
+  else creationPhotos.unshift(ph);
+  renderCreationPhotos();
+});
+document.getElementById("creationPhotoInput").addEventListener("change", e=>{
+  Array.from(e.target.files||[]).forEach(f=>{
+    if(creationPhotos.length < MAX_PHOTOS && PHOTO_TYPES.includes((f.type||"").toLowerCase()))
+      creationPhotos.push({ blob:f, url:URL.createObjectURL(f) });
+  });
+  e.target.value = "";
+  renderCreationPhotos();
+});
+function renderCreationRecipes(){
+  document.getElementById("cRecipeChips").innerHTML = creationRecipeIds.map(rid=>{
+    const r = recipes.find(x=>x.id===rid);
+    return r ? `<span class="chip on" style="cursor:default;">${escapeHtml(r.title)} <button type="button" class="chip-x" data-unlink="${escapeAttr(rid)}" title="Unlink">✕</button></span>` : "";
+  }).join("") || '<span class="hint" style="margin:0;">No recipes linked yet.</span>';
+  const avail = recipes.filter(r=>!creationRecipeIds.includes(r.id)).slice().sort((a,b)=>a.title.localeCompare(b.title));
+  document.getElementById("cRecipePicker").innerHTML = `<option value="">Choose a recipe…</option>` +
+    avail.map(r=>`<option value="${escapeAttr(r.id)}">${escapeHtml(r.title)}</option>`).join("");
+}
+document.getElementById("cRecipeChips").addEventListener("click", e=>{
+  const b = e.target.closest("[data-unlink]");
+  if(!b) return;
+  creationRecipeIds = creationRecipeIds.filter(x=>x!==b.dataset.unlink);
+  renderCreationRecipes();
+});
+function linkPickedRecipe(){
+  const v = document.getElementById("cRecipePicker").value;
+  if(v && !creationRecipeIds.includes(v) && creationRecipeIds.length < 12){ creationRecipeIds.push(v); renderCreationRecipes(); }
+}
+document.getElementById("cLinkRecipeBtn").addEventListener("click", linkPickedRecipe);
+document.getElementById("cRecipePicker").addEventListener("change", linkPickedRecipe);
+
+document.getElementById("saveCreationBtn").addEventListener("click", async ()=>{
+  const btn = document.getElementById("saveCreationBtn");
+  const msg = document.getElementById("creationFormMsg");
+  if(!creationPhotos.length){ msg.textContent = "Add at least one photo."; return; }
+  btn.disabled = true; btn.textContent = "Saving…"; msg.textContent = "";
+  const id = creationEditId || crypto.randomUUID();
+  const uploaded = [];
+  try{
+    const paths = [];
+    for(const ph of creationPhotos){
+      if(ph.path){ paths.push(ph.path); continue; }
+      btn.textContent = "Uploading photos…";
+      const path = await uploadPhoto("creations/" + id, ph.blob);
+      uploaded.push(path); paths.push(path);
+    }
+    btn.textContent = "Saving…";
+    const row = {
+      title: document.getElementById("cTitle").value.trim().slice(0,120),
+      made_on: document.getElementById("cDate").value || null,
+      notes: document.getElementById("cNotes").value.trim(),
+      photos: paths, recipe_ids: creationRecipeIds.slice(0,12), updated_at: new Date().toISOString()
+    };
+    const q = creationEditId
+      ? sb.from("creations").update(row).eq("id", id).select().single()
+      : sb.from("creations").insert({ id, ...row }).select().single();
+    const { data, error } = await q;
+    if(error) throw error;
+    for(const p of creationRemovedPaths) await removePhoto(p);
+    const saved = toCreation(data);
+    await signCreationUrls([saved]);
+    creations = creations.filter(x=>x.id!==id).concat(saved)
+      .sort((a,b)=>(b.madeOn||"").localeCompare(a.madeOn||"") || (b.createdAt||"").localeCompare(a.createdAt||""));
+    closeCreationForm();
+    renderGallery();
+    if(currentView !== "gallery") setView("gallery");
+    openCreationView(saved.id);
+  }catch(e){
+    for(const p of uploaded) await removePhoto(p);
+    msg.textContent = "Couldn't save — " + ((e && e.message) ? e.message : "try again.");
+  }finally{ btn.disabled = false; btn.textContent = "Save"; }
 });
 
 // ---------- helpers ----------

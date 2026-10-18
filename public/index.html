@@ -35,7 +35,27 @@
     <button class="btn-ghost" id="signOutBtn" type="button">Sign out</button>
   </div>
 
-  <div class="layout">
+  <div class="view-tabs" role="tablist" aria-label="Sections">
+    <button type="button" class="view-tab active" data-view="recipes" role="tab" aria-selected="true">📖 Recipes</button>
+    <button type="button" class="view-tab" data-view="gallery" role="tab" aria-selected="false">📸 My creations</button>
+  </div>
+
+  <div id="galleryView" class="hidden">
+    <div class="gallery-head">
+      <div>
+        <h2 class="display">My creations</h2>
+        <p id="galleryCount">Photos of what you've made, linked to the recipes you used.</p>
+      </div>
+      <button class="btn-primary" id="addCreationBtn" type="button">+ Add a creation</button>
+    </div>
+    <div id="galleryGrid" class="gallery-grid"></div>
+    <div id="galleryEmpty" class="empty-state hidden">
+      <div class="display">No creations yet</div>
+      <p>Made something? Add a photo and link the recipe you used.</p>
+    </div>
+  </div>
+
+  <div class="layout" id="recipesView">
     <nav class="tabs-col" id="tabsCol" aria-label="Categories"></nav>
     <div class="content">
       <div id="genreFilter" class="chip-row genre-filter hidden" aria-label="Filter by genre"></div>
@@ -159,12 +179,20 @@
         </div>
 
         <div class="field">
+          <label>Photos</label>
+          <div id="formPhotos" class="form-photos"></div>
+          <input type="file" id="formPhotoInput" accept="image/jpeg,image/png,image/webp,image/gif" multiple style="display:none">
+          <p class="hint">The first photo is the cover shown on the recipe card. Tap ★ Cover on another photo to swap.</p>
+        </div>
+
+        <div class="field">
           <label>Genres</label>
           <div id="genreChips" class="chip-row"></div>
           <div style="display:flex; gap:8px; margin-top:8px;">
             <input type="text" id="newGenreInput" maxlength="30" placeholder="Add your own genre…" style="flex:1;">
             <button type="button" class="btn-ghost" id="addGenreBtn">Add</button>
           </div>
+          <button type="button" class="small-add" id="manageGenresFormBtn" style="margin-top:8px;">Manage genres (delete / reorder)</button>
         </div>
 
         <div class="field">
@@ -188,7 +216,7 @@
             <input type="number" id="pCalories" min="0" max="20000" step="1" placeholder="e.g. 350" style="flex:1;">
             <button type="button" class="btn-ghost" id="estimateCalBtn">✨ Estimate</button>
           </div>
-          <p class="hint" id="calHint">Leave blank and we'll make an estimate with AI when you save.</p>
+          <p class="hint" id="calHint">Leave blank and we'll estimate it when you save.</p>
         </div>
 
         <div class="field">
@@ -216,6 +244,54 @@
 
     </div>
   </div>
+</div>
+
+<!-- CREATION: ADD / EDIT -->
+<div class="overlay hidden" id="creationFormOverlay">
+  <div class="modal" style="max-width:560px;">
+    <div class="modal-head">
+      <h2 class="display" id="creationFormTitle">Add a creation</h2>
+      <button class="modal-close" id="closeCreationFormBtn" aria-label="Close">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="field">
+        <label>Photos</label>
+        <div id="creationPhotos" class="form-photos"></div>
+        <input type="file" id="creationPhotoInput" accept="image/jpeg,image/png,image/webp,image/gif" multiple style="display:none">
+        <p class="hint">The first photo is the one shown in your gallery.</p>
+      </div>
+      <div class="field">
+        <label for="cTitle">Name</label>
+        <input type="text" id="cTitle" maxlength="120" placeholder="e.g. Mom's birthday cake">
+      </div>
+      <div class="field">
+        <label for="cDate">Made on</label>
+        <input type="date" id="cDate">
+      </div>
+      <div class="field">
+        <label>Recipes used</label>
+        <div id="cRecipeChips" class="chip-row"></div>
+        <div style="display:flex; gap:8px; margin-top:8px;">
+          <select id="cRecipePicker" style="flex:1;"></select>
+          <button type="button" class="btn-ghost" id="cLinkRecipeBtn">Link</button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="cNotes">Notes (optional)</label>
+        <textarea id="cNotes" style="min-height:60px;" placeholder="How it turned out, what you'd change next time…"></textarea>
+      </div>
+      <div id="creationFormMsg" class="hint" role="status"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn-ghost" id="cancelCreationBtn">Cancel</button>
+        <button type="button" class="btn-primary" id="saveCreationBtn">Save</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- CREATION: VIEW -->
+<div class="overlay hidden" id="creationViewOverlay">
+  <div class="modal" id="creationViewInner" style="max-width:720px;"></div>
 </div>
 
 <!-- DETAIL MODAL -->
@@ -262,6 +338,28 @@
         </div>
       </div>
       <p class="hint" id="themeNote" role="status"></p>
+    </div>
+  </div>
+</div>
+
+<!-- MANAGE GENRES -->
+<div class="overlay hidden" id="genreOverlay">
+  <div class="modal" style="max-width:440px;">
+    <div class="modal-head">
+      <h2 class="display">Genres</h2>
+      <button class="modal-close" id="closeGenreBtn" aria-label="Close">✕</button>
+    </div>
+    <div class="modal-body">
+      <p class="hint" style="margin-top:0;">Use ↑ ↓ to set the order genres appear in, or ✕ to delete one. Changes save right away.</p>
+      <div id="genreManageList" class="genre-manage-list"></div>
+      <div style="display:flex; gap:8px; margin-top:12px;">
+        <input type="text" id="genreManageInput" maxlength="30" placeholder="New genre…" style="flex:1;">
+        <button type="button" class="btn-ghost" id="genreManageAddBtn">Add</button>
+      </div>
+      <div class="modal-actions" style="justify-content:space-between;">
+        <button type="button" class="btn-ghost" id="genreResetBtn">Reset order</button>
+        <button type="button" class="btn-ghost" id="genreSortBtn">Sort A–Z</button>
+      </div>
     </div>
   </div>
 </div>

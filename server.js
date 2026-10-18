@@ -7,11 +7,15 @@ const net = require("net");
 const fs = require("fs");
 const os = require("os");
 const video = require("./video-import");
+const usda = require("./usda");
 
 const PORT = process.env.PORT || 3000;
 const OLLAMA_URL = (process.env.OLLAMA_URL || "http://localhost:11434").replace(/\/$/, "");
 const OLLAMA_MODEL = process.env.OLLAMA_MODEL || "qwen3:8b";
 const OLLAMA_VISION_MODEL = process.env.OLLAMA_VISION_MODEL || "";
+// USDA FoodData Central key for calorie lookups. Free key: https://fdc.nal.usda.gov/api-key-signup
+// DEMO_KEY works for testing but only allows ~30 lookups an hour.
+const USDA_API_KEY = (process.env.USDA_API_KEY || "").trim();
 
 // ---------- Supabase connection details (recipes and photos live in Supabase) ----------
 const SUPABASE_URL = (process.env.SUPABASE_URL || "").trim().replace(/\/$/, "");
@@ -136,6 +140,7 @@ async function callOllama({ prompt, imageBuffer, imageBuffers }) {
     format: "json",
     options: { temperature: 0.2 }
   };
+  if (!images) body.think = false;   // Qwen3 etc. "think" out loud first by default — slow and not needed here
   if (images) {
     body.images = images.map(b => b.toString("base64"));
     if (images.length > 1) body.options.num_ctx = 12288;   // room for several frames
@@ -148,6 +153,12 @@ async function callOllama({ prompt, imageBuffer, imageBuffers }) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body)
     });
+    if (resp.status === 400 && "think" in body) {   // model or Ollama version doesn't support the think switch
+      delete body.think;
+      resp = await fetch(OLLAMA_URL + "/api/generate", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+      });
+    }
   } catch (e) {
     const err = new Error(
       `Couldn't reach Ollama at ${OLLAMA_URL}. Make sure Ollama is running ("ollama serve") and OLLAMA_URL in .env is correct.`
@@ -189,18 +200,44 @@ app.post("/api/ai/parse-image", upload.single("image"), async (req, res) => {
 app.post("/api/ai/estimate-calories", async (req, res) => {
   try {
     const title = String(req.body.title || "").slice(0, 200);
-    const servings = String(req.body.servings || "").slice(0, 50);
-    const ingredients = (Array.isArray(req.body.ingredients) ? req.body.ingredients : [])
-      .map(x => String(x).slice(0, 200)).filter(Boolean).slice(0, 80);
-    if (!ingredients.length) throw httpError("Add some ingredients first.");
+    const servingsText = String(req.body.servings || "").slice(0, 50);
+    const raw = (Array.isArray(req.body.ingredients) ? req.body.ingredients : []).slice(0, 80);
+    // Accept either strings or {quantity, unit, name, raw} objects
+    const items = raw.map(x => (x && typeof x === "object")
+      ? { quantity: typeof x.quantity === "number" ? x.quantity : null, unit: x.unit || null,
+          name: String(x.name || "").slice(0, 200), raw: String(x.raw || x.name || "").slice(0, 200) }
+      : { quantity: null, unit: null, name: String(x || "").slice(0, 200), raw: String(x || "").slice(0, 200) })
+      .filter(i => i.name || i.raw);
+    if (!items.length) throw httpError("Add some ingredients first.");
+    const sm = servingsText.match(/\d+(\.\d+)?/);
+    const servings = sm && +sm[0] > 0 ? +sm[0] : 4;
+
+    // 1) USDA FoodData Central — real nutrition data, takes a couple of seconds
+    if (USDA_API_KEY) {
+      try {
+        const r = await usda.estimateWithUsda(items, USDA_API_KEY);
+        if (r.counted && r.coverage >= 0.6 && r.totalKcal > 0) {
+          const n = Math.round(r.totalKcal / servings);
+          if (n > 0 && n <= 5000) {
+            return res.json({ caloriesPerServing: n, source: "usda", servingsUsed: servings,
+              skipped: r.skipped, breakdown: r.matched });
+          }
+        }
+      } catch (e) {
+        console.warn("USDA lookup failed, falling back to AI:", e.message);
+      }
+    }
+
+    // 2) Fallback: ask the local AI model
+    const lines = items.map(i => i.raw || i.name);
     const prompt =
       `Estimate the calories PER SERVING for this recipe. Use typical nutrition values for the ingredients and amounts listed.\n` +
-      `Recipe: ${title || "(untitled)"}\nServings: ${servings || "unknown (assume 4)"}\nIngredients:\n- ${ingredients.join("\n- ")}\n\n` +
+      `Recipe: ${title || "(untitled)"}\nServings: ${servings}\nIngredients:\n- ${lines.join("\n- ")}\n\n` +
       `Reply with JSON only, like {"caloriesPerServing": 350}. The value must be a whole number.`;
     const data = await callOllama({ prompt });
     const n = Math.round(Number(data && data.caloriesPerServing));
     if (!Number.isFinite(n) || n <= 0 || n > 5000) throw httpError("The AI didn't return a usable estimate.");
-    res.json({ caloriesPerServing: n });
+    res.json({ caloriesPerServing: n, source: "ai", servingsUsed: servings });
   } catch (e) { handleAiError(e, res); }
 });
 
