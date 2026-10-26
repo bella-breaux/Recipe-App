@@ -1497,7 +1497,7 @@ function openDetail(id){
   overlay.dataset.recipeId = id;
   const col = colorFor(r.category);
   const hero = r.imageUrl
-    ? `<div style="position:relative;">
+    ? `<div class="detail-hero-wrap" style="position:relative;">
          <img class="detail-hero" src="${escapeAttr(r.imageUrl)}" alt="">
          <button type="button" class="icon-btn" id="changePhotoBtn" title="Change photo" style="position:absolute; top:12px; right:12px; background:rgba(255,255,255,0.85);">📷</button>
        </div>`
@@ -1574,7 +1574,7 @@ function openDetail(id){
   if(madeBtn) madeBtn.addEventListener("click", ()=>{ closeDetail(); openCreationForm(null, id); });
   document.getElementById("closeDetailBtn").addEventListener("click", closeDetail);
   document.getElementById("deleteRecipeBtn").addEventListener("click", ()=>deleteRecipe(id));
-  document.getElementById("printRecipeBtn").addEventListener("click", printRecipe);
+  document.getElementById("printRecipeBtn").addEventListener("click", openPrintOptions);
   document.getElementById("editRecipeBtn").addEventListener("click", ()=>startEditRecipe(id));
   const photoInput = document.getElementById("detailPhotoInput");
   const addZone = document.getElementById("addPhotoZone");
@@ -1614,8 +1614,36 @@ async function attachPhotoToRecipe(id, file){
   }
 }
 // Printing uses the browser's print dialog; the print stylesheet shows only the open recipe, in plain black on white.
+// The print options ask how big the photo should be. "Small" floats it beside the title so the recipe
+// usually fits on one page. The choice is remembered on this device.
+const PRINT_PHOTO_HINTS = {
+  large: "Full width across the top.",
+  small: "A small photo beside the title. Usually fits on one page.",
+  none: "No photo, just the recipe."
+};
+let printPhoto = "small";
+try{ const saved = localStorage.getItem("printPhoto"); if(PRINT_PHOTO_HINTS[saved]) printPhoto = saved; }catch(e){}
+function setPrintPhoto(choice){
+  printPhoto = choice;
+  try{ localStorage.setItem("printPhoto", choice); }catch(e){}
+  document.querySelectorAll("#printPhotoToggle button").forEach(b=>b.classList.toggle("active", b.dataset.photo===choice));
+  document.getElementById("printPhotoHint").textContent = PRINT_PHOTO_HINTS[choice];
+}
+function openPrintOptions(){
+  const r = recipes.find(x=>x.id===document.getElementById("detailOverlay").dataset.recipeId);
+  if(!r || !r.imageUrl) return printRecipe();     // nothing to size, print straight away
+  setPrintPhoto(printPhoto);
+  document.getElementById("printOverlay").classList.remove("hidden");
+}
+function closePrintOptions(){ document.getElementById("printOverlay").classList.add("hidden"); }
+document.querySelectorAll("#printPhotoToggle button").forEach(b=>b.addEventListener("click", ()=>setPrintPhoto(b.dataset.photo)));
+document.getElementById("closePrintBtn").addEventListener("click", closePrintOptions);
+document.getElementById("cancelPrintBtn").addEventListener("click", closePrintOptions);
+document.getElementById("doPrintBtn").addEventListener("click", ()=>{ closePrintOptions(); setTimeout(printRecipe, 50); });
+
 function printRecipe(){
   const r = recipes.find(x=>x.id===document.getElementById("detailOverlay").dataset.recipeId);
+  document.body.dataset.printPhoto = (r && r.imageUrl) ? printPhoto : "none";
   const oldTitle = document.title;
   if(r && r.title) document.title = r.title;     // becomes the suggested file name when saving as PDF
   const restore = ()=>{ document.title = oldTitle; window.removeEventListener("afterprint", restore); };

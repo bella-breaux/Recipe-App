@@ -85,6 +85,10 @@ Open a recipe and click the 🖨️ button. The print view shows only that recip
 (whatever theme you use), with the amounts in the unit system you've chosen (US or Metric). In the
 print window you can also choose **Save as PDF**.
 
+If the recipe has a photo, you first pick its size: **Large** (full width across the top), **Small**
+(beside the title) or **None**. Small usually fits a whole recipe on one page. Your choice is remembered
+on that device. The print layout uses compact type and puts the ingredients in two columns.
+
 ## Instagram links, videos and genres
 
 - **Genres**: tag recipes with things like Asian, Italian or Vegan (tick as many as you like, or add

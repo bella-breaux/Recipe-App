@@ -306,6 +306,28 @@
   <div class="modal" id="detailModalInner"></div>
 </div>
 
+<div class="overlay hidden" id="printOverlay">
+  <div class="modal" style="max-width:380px;">
+    <div class="modal-head">
+      <h2 class="display">Print</h2>
+      <button class="modal-close" id="closePrintBtn" aria-label="Close">✕</button>
+    </div>
+    <div class="modal-body">
+      <label class="print-opt-label">Photo</label>
+      <div class="unit-toggle print-photo-toggle" id="printPhotoToggle">
+        <button type="button" data-photo="large">Large</button>
+        <button type="button" data-photo="small">Small</button>
+        <button type="button" data-photo="none">None</button>
+      </div>
+      <p class="hint" id="printPhotoHint"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn-ghost" id="cancelPrintBtn">Cancel</button>
+        <button type="button" class="btn-primary" id="doPrintBtn">Print</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- APPEARANCE -->
 <div class="overlay hidden" id="themeOverlay">
   <div class="modal" style="max-width:520px;">
