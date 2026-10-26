@@ -1443,9 +1443,23 @@ function servingsText(s){
   s = String(s).trim();
   return /^\d+(\s*[-–]\s*\d+)?$/.test(s) ? s + " servings" : s;
 }
+// With sub-sections, each part becomes its own group (heading + its own list), so the print view
+// can lay out every part in two columns under a full-width heading.
 function buildIngHtml(r){
-  return (r.ingredients||[]).map(ing=>{
-    if(isSection(ing)) return `<li class="list-section">${escapeHtml(sectionText(ing))}</li>`;
+  const list = r.ingredients||[];
+  if(!list.some(isSection)) return list.map(ingItemHtml).join("");
+  const groups = [];
+  list.forEach(ing=>{
+    if(isSection(ing)) groups.push({name: sectionText(ing), items: []});
+    else { if(!groups.length) groups.push({name: "", items: []}); groups[groups.length-1].items.push(ing); }
+  });
+  return groups.filter(g=>g.items.length).map(g=>`<li class="ing-group">
+      ${g.name ? `<div class="list-section">${escapeHtml(g.name)}</div>` : ""}
+      <ul class="ing-list ing-sub">${g.items.map(ingItemHtml).join("")}</ul>
+    </li>`).join("");
+}
+function ingItemHtml(ing){
+  {
     let qtyLabel = "";
     if(ing.quantity != null && ing.unit){
       const conv = convert(ing.quantity, ing.unit, unitSystem);
@@ -1458,7 +1472,7 @@ function buildIngHtml(r){
     if(ing.estimated && qtyLabel) qtyLabel = "~" + qtyLabel;
     const name = ingredientLabel(ing);
     return `<li><span class="ing-qty">${escapeHtml(qtyLabel)}</span><span>${escapeHtml(name || ing.raw || "")}</span></li>`;
-  }).join("");
+  }
 }
 // Step numbers start again at 1 under each sub-section.
 function buildStepsHtml(r){

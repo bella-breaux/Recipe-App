@@ -295,6 +295,10 @@
   .section-input::placeholder{text-transform:none; letter-spacing:0; font-weight:600;}
   .ing-list .list-section, .steps-list .list-section{display:block; font-size:12.5px; font-weight:800; text-transform:uppercase; letter-spacing:.06em; color:var(--rose-deep); padding-bottom:4px; border-bottom:1.5px solid var(--rose-line); margin-top:10px;}
   .ing-list .list-section:first-child, .steps-list .list-section:first-child{margin-top:0;}
+  .ing-list > .ing-group{display:block;}
+  .ing-list > .ing-group + .ing-group{margin-top:10px;}
+  .ing-group > .list-section{margin-top:0;}
+  .ing-group > .ing-sub{margin-top:10px;}
 
   .print-opt-label{display:block; font-size:13px; font-weight:700; color:var(--ink-soft); margin-bottom:8px;}
   .print-photo-toggle{display:inline-flex;}
@@ -429,10 +433,13 @@
     .detail-section{ margin-top:10px !important; }
     .detail-section h3{ margin:0 0 5px !important; font-size:11.5pt !important; }
     .ing-list{ display:block !important; column-count:2; column-gap:8mm; }
-    .ing-list li{ font-size:10pt !important; gap:6px !important; margin-bottom:3px; }
-    .ing-qty{ min-width:22mm !important; }
-    .ing-list .list-section{ margin:6px 0 3px !important; font-size:8.5pt !important; padding-bottom:1px !important; }
-    .ing-list .list-section:first-child{ margin-top:0 !important; }
+    .ing-list li{ font-size:10pt !important; gap:5px !important; margin-bottom:3px; }
+    .ing-qty{ min-width:16mm !important; }
+    /* Each sub-section: heading across the full width, its own ingredients in two columns below */
+    .ing-list > .ing-group{ column-span:all; margin:0 !important; break-inside:auto !important; }
+    .ing-list > .ing-group + .ing-group{ margin-top:6px !important; }
+    .ing-group > .ing-sub{ margin-top:4px !important; }
+    .ing-group > .list-section{ margin:0 !important; font-size:8.5pt !important; padding-bottom:1px !important; break-after:avoid; }
     .steps-list{ gap:5px !important; }
     .steps-list li{ font-size:10pt !important; line-height:1.4 !important; gap:8px !important; }
     .steps-list .list-section{ margin-top:5px !important; font-size:8.5pt !important; padding-bottom:1px !important; }
