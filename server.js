@@ -53,7 +53,7 @@ app.post("/api/fetch-image", async (req, res) => {
 });
 
 // ---------- AI parsing (done by your local Ollama model) ----------
-const RECIPE_JSON_SHAPE = `{"title": string, "servings": string, "totalTime": string, "category": one of ["Breakfast","Lunch","Dinner","Dessert","Baking","Snack","Drink","Appetizer","Other"], "ingredients": [{"quantity": number or null, "unit": one of ["cup","tbsp","tsp","fl_oz","oz","lb","g","kg","ml","l","pinch","count", null], "name": string, "raw": string, "estimated": boolean}], "instructions": [string, ...], "notes": string, "genres": [0 to 3 strings from the genre list]}`;
+const RECIPE_JSON_SHAPE = `{"title": string, "servings": string, "totalTime": string, "category": one of ["Breakfast","Lunch","Dinner","Dessert","Baking","Snack","Drink","Appetizer","Other"], "ingredients": [{"quantity": number or null, "unit": one of ["cup","tbsp","tsp","fl_oz","oz","lb","g","kg","ml","l","pinch","count", null], "name": string, "raw": string, "estimated": boolean} or {"section": string}], "instructions": [string or {"section": string}, ...], "notes": string, "genres": [0 to 3 strings from the genre list]}`;
 
 // Genre tags (cuisine / style). The AI picks from this list; you can add your own in the app.
 const GENRES = ["Asian","Chinese","Japanese","Korean","Thai","Vietnamese","Indian","Italian","Mexican","American","French","Mediterranean","Middle Eastern","Southern","Vegetarian","Vegan","Healthy","Comfort Food"];
@@ -65,8 +65,11 @@ function sanitizeGenres(list) {
   }
   return out.slice(0, 3);
 }
+// Recipes made of parts (a bread with a crumble topping, a cake with a glaze) keep each part under its own heading.
+const SECTION_RULE = `- If the recipe has separate parts (for example a crumble or streusel topping, a glaze, a filling, a sauce), put a heading entry {"section": "Crumble topping"} in "ingredients" right before that part's ingredients, and a matching {"section": "Crumble topping"} in "instructions" before that part's steps. Name the main part too (for example {"section": "Bread"}) when there are other parts. Keep each ingredient under the part it belongs to, even if the same ingredient (like flour or sugar) appears in more than one part. If the recipe has only one part, use no headings.`;
 const GENRE_RULE = `- "genres": up to 3 that fit, chosen ONLY from: ${GENRES.join(", ")}. Use [] if none fit.
-- "estimated" is true only for an amount you guessed rather than read; otherwise false.`;
+- "estimated" is true only for an amount you guessed rather than read; otherwise false.
+${SECTION_RULE}`;
 
 function textParsePrompt(text) {
   return `Read the following recipe text and reorganize it into clean, structured JSON. Group all ingredients together with clear quantities, and number the steps clearly and concisely (rewrite rambling steps in your own words, keep them short and actionable).
@@ -183,7 +186,7 @@ app.post("/api/ai/parse-text", async (req, res) => {
     const text = (req.body.text || "").trim();
     if (!text) return res.status(400).json({ error: "No text provided." });
     const data = await callOllama({ prompt: textParsePrompt(text) });
-    if (data && typeof data === "object") { data.totalTime = cleanTimeText(data.totalTime); data.genres = sanitizeGenres(data.genres); }
+    if (data && typeof data === "object" && !data.noRecipeFound) tidyRecipe(data);
     res.json(data);
   } catch (e) { handleAiError(e, res); }
 });
@@ -192,7 +195,7 @@ app.post("/api/ai/parse-image", upload.single("image"), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: "No image provided." });
     const data = await callOllama({ prompt: imagePrompt(), imageBuffer: req.file.buffer });
-    if (data && typeof data === "object") { data.totalTime = cleanTimeText(data.totalTime); data.genres = sanitizeGenres(data.genres); }
+    if (data && typeof data === "object" && !data.noRecipeFound) tidyRecipe(data);
     res.json(data);
   } catch (e) { handleAiError(e, res); }
 });
@@ -203,7 +206,7 @@ app.post("/api/ai/estimate-calories", async (req, res) => {
     const servingsText = String(req.body.servings || "").slice(0, 50);
     const raw = (Array.isArray(req.body.ingredients) ? req.body.ingredients : []).slice(0, 80);
     // Accept either strings or {quantity, unit, name, raw} objects
-    const items = raw.map(x => (x && typeof x === "object")
+    const items = raw.filter(x => !(x && typeof x === "object" && x.section !== undefined)).map(x => (x && typeof x === "object")
       ? { quantity: typeof x.quantity === "number" ? x.quantity : null, unit: x.unit || null,
           name: String(x.name || "").slice(0, 200), raw: String(x.raw || x.name || "").slice(0, 200) }
       : { quantity: null, unit: null, name: String(x || "").slice(0, 200), raw: String(x || "").slice(0, 200) })
@@ -245,7 +248,7 @@ app.post("/api/ai/dish-recipe", async (req, res) => {
   try {
     const dishName = (req.body.dishName || "the dish").trim();
     const data = await callOllama({ prompt: dishRecipePrompt(dishName) });
-    if (data && typeof data === "object") { data.totalTime = cleanTimeText(data.totalTime); data.genres = sanitizeGenres(data.genres); }
+    if (data && typeof data === "object" && !data.noRecipeFound) tidyRecipe(data);
     res.json(data);
   } catch (e) { handleAiError(e, res); }
 });
@@ -337,7 +340,11 @@ function flattenInstructions(x) {
   if (typeof x === "string") return x.split(/\n+/).map(s => s.trim()).filter(Boolean);
   if (Array.isArray(x)) return x.flatMap(flattenInstructions);
   if (typeof x === "object") {
-    if (x.itemListElement) return flattenInstructions(x.itemListElement);
+    if (x.itemListElement) {
+      const inner = flattenInstructions(x.itemListElement);
+      const kind = [].concat(x["@type"] || []).join(" ");
+      return /HowToSection/i.test(kind) && x.name ? ["== " + String(x.name).trim() + " =="].concat(inner) : inner;
+    }
     return flattenInstructions(x.text || x.name || "");
   }
   return [];
@@ -393,7 +400,11 @@ function recipeNodeToText(node) {
   lines.push("Ingredients:");
   for (const i of [].concat(node.recipeIngredient || [])) lines.push("- " + decodeEntities(i));
   lines.push("Instructions:");
-  flattenInstructions(node.recipeInstructions).forEach((s, n) => lines.push((n + 1) + ". " + decodeEntities(s)));
+  let n = 0;
+  flattenInstructions(node.recipeInstructions).forEach(s => {
+    if (/^== .* ==$/.test(s)) { lines.push(decodeEntities(s.slice(3, -3)) + ":"); n = 0; }
+    else lines.push((++n) + ". " + decodeEntities(s));
+  });
   return lines.join("\n");
 }
 function htmlToText(html) {
@@ -436,8 +447,8 @@ app.post("/api/ai/import-url", async (req, res) => {
     const recipe = await callOllama({ prompt: textParsePrompt(text) });
     const knownMins = node ? structuredTotalMinutes(node) : null;
     if (recipe && typeof recipe === "object") {
-      recipe.totalTime = knownMins ? minutesToLabel(knownMins) : cleanTimeText(recipe.totalTime);
-      recipe.genres = sanitizeGenres(recipe.genres);
+      tidyRecipe(recipe);
+      if (knownMins) recipe.totalTime = minutesToLabel(knownMins);
     }
     res.json({ recipe, imageUrl: imageUrl || null, foundStructuredData: !!node });
   } catch (e) { handleAiError(e, res); }
@@ -476,15 +487,48 @@ ${GENRE_RULE}
 - Do not invent ingredients you can't see or read about.`;
 }
 
+// A heading line like "For the crumble:" -> "Crumble"
+function sectionName(text) {
+  return String(text || "").trim().replace(/^[-#*•=\s]+|[=\s]+$/g, "").replace(/:$/, "")
+    .replace(/^for\s+(the\s+)?/i, "").replace(/^\w/, c => c.toUpperCase()).trim().slice(0, 60);
+}
+function looksLikeHeading(text) {
+  const t = String(text || "").trim();
+  return t.length > 1 && t.length <= 60 && /:$/.test(t) && !/\d/.test(t) && t.split(/\s+/).length <= 6;
+}
+// Turns the different ways a model might write a heading into {section}, and drops empty or doubled-up headings.
+function tidySections(list, isSteps) {
+  const out = [];
+  for (const item of [].concat(list || [])) {
+    let section = null;
+    if (item && typeof item === "object" && typeof item.section === "string" && !item.name && !item.raw) section = item.section;
+    else if (isSteps && typeof item === "string" && looksLikeHeading(item)) section = item;
+    else if (!isSteps && item && typeof item === "object" && typeof item.quantity !== "number" && looksLikeHeading(item.name || item.raw)) section = item.name || item.raw;
+    if (section !== null) {
+      const name = sectionName(section);
+      if (!name) continue;
+      if (out.length && out[out.length - 1].section !== undefined) out.pop();   // heading with nothing under it
+      out.push({ section: name });
+    } else if (item != null) out.push(item);
+  }
+  while (out.length && out[out.length - 1].section !== undefined) out.pop();
+  // A single heading over everything adds nothing
+  if (out.filter(x => x && x.section !== undefined).length === 1 && out[0] && out[0].section !== undefined) out.shift();
+  return out;
+}
 function tidyRecipe(r) {
   if (!r || typeof r !== "object") return r;
   r.totalTime = cleanTimeText(r.totalTime);
   r.genres = sanitizeGenres(r.genres);
-  if (Array.isArray(r.ingredients)) r.ingredients.forEach(i => { if (i && typeof i === "object") i.estimated = !!i.estimated && typeof i.quantity === "number"; });
+  if (Array.isArray(r.ingredients)) {
+    r.ingredients = tidySections(r.ingredients, false);
+    r.ingredients.forEach(i => { if (i && typeof i === "object" && i.section === undefined) i.estimated = !!i.estimated && typeof i.quantity === "number"; });
+  }
+  if (Array.isArray(r.instructions)) r.instructions = tidySections(r.instructions, true);
   return r;
 }
 function missingAmounts(recipe) {
-  const ings = recipe && Array.isArray(recipe.ingredients) ? recipe.ingredients : [];
+  const ings = (recipe && Array.isArray(recipe.ingredients) ? recipe.ingredients : []).filter(i => i && i.section === undefined);
   if (!ings.length) return true;
   return ings.filter(i => typeof i.quantity !== "number").length / ings.length >= 0.3;
 }

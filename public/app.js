@@ -589,7 +589,7 @@ function renderGrid(){
     const q = searchTerm.trim().toLowerCase();
     list = list.filter(r=>{
       if((r.title||"").toLowerCase().includes(q)) return true;
-      return (r.ingredients||[]).some(ing=>(ing.name||"").toLowerCase().includes(q) || (ing.raw||"").toLowerCase().includes(q));
+      return onlyIngredients(r.ingredients).some(ing=>(ing.name||"").toLowerCase().includes(q) || (ing.raw||"").toLowerCase().includes(q));
     });
   }
   if(list.length === 0){
@@ -977,16 +977,22 @@ function cleanTimeText(t){
   return bits.join(" ");
 }
 
+// Sub-sections: a recipe's ingredient and step lists can hold heading entries like {section:"Crumble topping"}.
+// Everything after a heading (until the next one) belongs to that part of the recipe.
+function isSection(x){ return !!x && typeof x === "object" && typeof x.section === "string"; }
+function sectionText(x){ return String(x.section||"").trim().slice(0,60); }
+function onlyIngredients(list){ return (list||[]).filter(i=>!isSection(i)); }
+
 function normalizeRecipe(data){
   data = data || {};
-  const ingredients = Array.isArray(data.ingredients) ? data.ingredients.map(i=>({
+  const ingredients = Array.isArray(data.ingredients) ? data.ingredients.filter(i=>i && typeof i==="object").map(i=> isSection(i) ? {section: sectionText(i)} : ({
     quantity: (typeof i.quantity === "number") ? i.quantity : null,
     unit: UNIT_LABEL.hasOwnProperty(i.unit) ? i.unit : null,
     estimated: !!i.estimated && typeof i.quantity === "number",
     name: String(i.name||"").trim(),
     raw: String(i.raw||i.name||"").trim()
   })) : [];
-  const instructions = Array.isArray(data.instructions) ? data.instructions.map(s=>String(s).trim()).filter(Boolean) : [];
+  const instructions = Array.isArray(data.instructions) ? data.instructions.map(s=> isSection(s) ? {section: sectionText(s)} : String(s==null?"":s).trim()).filter(s=> isSection(s) ? s.section : s) : [];
   return {
     title: String(data.title||"").trim() || "Untitled recipe",
     servings: String(data.servings||"").trim(),
@@ -1088,7 +1094,7 @@ async function estimateCalories(fields, timeoutMs){
     const data = await fetchJson("/api/ai/estimate-calories", {
       method:"POST", headers:{"Content-Type":"application/json"}, signal: ctrl.signal,
       body: JSON.stringify({title: fields.title, servings: fields.servings,
-        ingredients: (fields.ingredients||[]).map(i=>({quantity:i.quantity, unit:i.unit, name:i.name, raw:i.raw||i.name}))})
+        ingredients: onlyIngredients(fields.ingredients).map(i=>({quantity:i.quantity, unit:i.unit, name:i.name, raw:i.raw||i.name}))})
     });
     const n = Math.round(Number(data && data.caloriesPerServing));
     if(!(Number.isFinite(n) && n>0 && n<=5000)) return null;
@@ -1101,7 +1107,7 @@ async function estimateCalories(fields, timeoutMs){
 document.getElementById("estimateCalBtn").addEventListener("click", async ()=>{
   const btn = document.getElementById("estimateCalBtn");
   const fields = readRecipeForm();
-  if(!fields.ingredients.length){ document.getElementById("calHint").textContent = "Add some ingredients first."; return; }
+  if(!onlyIngredients(fields.ingredients).length){ document.getElementById("calHint").textContent = "Add some ingredients first."; return; }
   btn.disabled = true; btn.textContent = "Estimating…";
   try{
     const n = await estimateCalories(fields);
@@ -1174,7 +1180,36 @@ function roundEstimate(q){
   return Math.max(step, Math.round(q/step)*step);
 }
 
+// A heading row in the editor. The arrows move the heading up or down past other rows,
+// which changes which ingredients or steps fall under it.
+function sectionRow(text, onChange){
+  const row = document.createElement("div");
+  row.className = "section-row";
+  row.innerHTML = `<input type="text" class="section-input" maxlength="60" placeholder="Sub-section name, e.g. Crumble topping" value="${escapeAttr(text||"")}">
+    <button type="button" class="comp-btn sec-up" title="Move up">↑</button>
+    <button type="button" class="comp-btn sec-down" title="Move down">↓</button>
+    <button type="button" class="ing-remove" title="Remove sub-section">✕</button>`;
+  row.querySelector(".sec-up").addEventListener("click", ()=>{ const p = row.previousElementSibling; if(p){ row.parentNode.insertBefore(row, p); onChange(); } });
+  row.querySelector(".sec-down").addEventListener("click", ()=>{ const n = row.nextElementSibling; if(n){ row.parentNode.insertBefore(n, row); onChange(); } });
+  row.querySelector(".ing-remove").addEventListener("click", ()=>{ row.remove(); onChange(); });
+  return row;
+}
+function addIngSectionRow(text, focus){
+  const row = sectionRow(text, ()=>{});
+  document.getElementById("ingRows").appendChild(row);
+  if(focus) row.querySelector("input").focus();
+}
+document.getElementById("addIngSectionBtn").addEventListener("click", ()=>addIngSectionRow("", true));
+function addStepSectionRow(text, focus){
+  const row = sectionRow(text, renumberSteps);
+  document.getElementById("stepRows").appendChild(row);
+  renumberSteps();
+  if(focus) row.querySelector("input").focus();
+}
+document.getElementById("addStepSectionBtn").addEventListener("click", ()=>addStepSectionRow("", true));
+
 function addIngRow(ing){
+  if(isSection(ing)) return addIngSectionRow(sectionText(ing));
   ing = ing || {quantity:null, unit:null, name:"", raw:""};
   const row = document.createElement("div");
   row.className = "ing-row";
@@ -1199,6 +1234,7 @@ function renderStepRows(list){
   list.forEach(s=>addStepRow(s));
 }
 function addStepRow(text){
+  if(isSection(text)) return addStepSectionRow(sectionText(text));
   const wrap = document.getElementById("stepRows");
   const row = document.createElement("div");
   row.className = "step-row";
@@ -1209,7 +1245,11 @@ function addStepRow(text){
   renumberSteps();
 }
 function renumberSteps(){
-  document.querySelectorAll("#stepRows .step-row").forEach((row,i)=>{ row.querySelector(".step-num").textContent = i+1; });
+  let n = 0;
+  document.querySelectorAll("#stepRows > div").forEach(row=>{
+    if(row.classList.contains("section-row")) n = 0;
+    else row.querySelector(".step-num").textContent = ++n;
+  });
 }
 document.getElementById("addStepRowBtn").addEventListener("click", ()=>addStepRow(""));
 
@@ -1227,7 +1267,11 @@ document.getElementById("cancelPreviewBtn").addEventListener("click", ()=>{
 document.getElementById("saveRecipeBtn").addEventListener("click", saveRecipe);
 
 function readRecipeForm(){
-  const ingredients = Array.from(document.querySelectorAll("#ingRows .ing-row")).map(row=>{
+  const ingredients = Array.from(document.querySelectorAll("#ingRows > div")).map(row=>{
+    if(row.classList.contains("section-row")){
+      const t = row.querySelector(".section-input").value.trim().slice(0,60);
+      return t ? {section: t} : null;
+    }
     const qtyRaw = row.querySelector(".ing-qty-input").value.trim();
     const unit = row.querySelector(".ing-unit-input").value || null;
     const raw = row.querySelector(".ing-name-input").value.trim();
@@ -1235,8 +1279,14 @@ function readRecipeForm(){
     // Something like "2-3" can't be a single number, so keep it in the ingredient text instead of losing it.
     if(Number.isNaN(qty)) return {quantity: null, unit: null, raw: (qtyRaw + " " + raw).trim(), name: (qtyRaw + " " + raw).trim()};
     return {quantity: qty, unit, raw, name: raw, estimated: row.dataset.estimated==="1" && qty!==null};
-  }).filter(i=>i.raw);
-  const instructions = Array.from(document.querySelectorAll("#stepRows textarea")).map(t=>t.value.trim()).filter(Boolean);
+  }).filter(i=>i && (i.section || i.raw));
+  const instructions = Array.from(document.querySelectorAll("#stepRows > div")).map(row=>{
+    if(row.classList.contains("section-row")){
+      const t = row.querySelector(".section-input").value.trim().slice(0,60);
+      return t ? {section: t} : null;
+    }
+    return row.querySelector("textarea").value.trim();
+  }).filter(Boolean);
 
   return {
     title: document.getElementById("pTitle").value.trim() || "Untitled recipe",
@@ -1395,6 +1445,7 @@ function servingsText(s){
 }
 function buildIngHtml(r){
   return (r.ingredients||[]).map(ing=>{
+    if(isSection(ing)) return `<li class="list-section">${escapeHtml(sectionText(ing))}</li>`;
     let qtyLabel = "";
     if(ing.quantity != null && ing.unit){
       const conv = convert(ing.quantity, ing.unit, unitSystem);
@@ -1409,8 +1460,13 @@ function buildIngHtml(r){
     return `<li><span class="ing-qty">${escapeHtml(qtyLabel)}</span><span>${escapeHtml(name || ing.raw || "")}</span></li>`;
   }).join("");
 }
+// Step numbers start again at 1 under each sub-section.
 function buildStepsHtml(r){
-  return (r.instructions||[]).map((s,i)=>`<li><span class="step-badge">${i+1}</span><span>${escapeHtml(convertTempText(s, unitSystem))}</span></li>`).join("");
+  let n = 0;
+  return (r.instructions||[]).map(s=>{
+    if(isSection(s)){ n = 0; return `<li class="list-section">${escapeHtml(sectionText(s))}</li>`; }
+    return `<li><span class="step-badge">${++n}</span><span>${escapeHtml(convertTempText(String(s), unitSystem))}</span></li>`;
+  }).join("");
 }
 function subRecipesHtml(r, seen, depth){
   seen = new Set(seen || []); seen.add(r.id);

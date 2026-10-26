@@ -110,6 +110,15 @@ amounts guessed from a video are only rough. Instagram sometimes blocks download
 login; see `YTDLP_COOKIES_BROWSER` in `.env.example`. Only import posts for your own personal use,
 and note that downloading from Instagram may go against its terms of service.
 
+## Sub-sections (crumble toppings, glazes, fillings)
+
+Small parts of a recipe that don't need to be their own saved recipe can be grouped under a heading inside it, so a pumpkin bread can list its streusel ingredients and steps separately from the bread.
+
+- When you import a recipe, the AI adds headings when the recipe has separate parts. Website recipes that already split their steps into sections keep those names.
+- In the editor, choose **+ Add sub-section** under Ingredients or Steps, type a name, and use the arrows to move the heading above the items it covers.
+- Step numbers start again at 1 under each heading.
+- For a bigger part you want to reuse in other recipes (like a lemon curd), save it as its own recipe and attach it under **Parts of this recipe** instead (see Sub-recipes).
+
 ## Sub-recipes (parts of a recipe)
 
 A recipe can include other recipes, e.g. a Lemon Meringue Cake that includes Lemon Curd and Swiss Meringue.

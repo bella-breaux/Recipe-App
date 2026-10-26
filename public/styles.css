@@ -286,6 +286,16 @@
   .step-row textarea{flex:1; min-height:44px; padding:9px 10px; border-radius:10px; border:1.5px solid var(--rose-line); background:var(--blush); color:var(--ink); font-size:13.5px; font-family:inherit; resize:vertical;}
   .small-add{background:none; border:1.5px dashed var(--rose-line); border-radius:10px; padding:8px 12px; font-size:13px; font-weight:700; color:var(--ink-soft); cursor:pointer; width:100%; margin-top:2px;}
 
+  /* Sub-section headings (e.g. "Crumble topping") */
+  .small-add-row{display:flex; gap:8px;}
+  .small-add-row .small-add{flex:1;}
+  .section-row{display:flex; gap:6px; align-items:center; margin:14px 0 8px;}
+  .section-row:first-child{margin-top:0;}
+  .section-input{flex:1; min-width:0; padding:8px 10px; border-radius:10px; border:1.5px solid var(--rose); background:color-mix(in srgb, var(--rose) 10%, var(--card)); color:var(--rose-deep); font:inherit; font-size:13px; font-weight:800; text-transform:uppercase; letter-spacing:.05em;}
+  .section-input::placeholder{text-transform:none; letter-spacing:0; font-weight:600;}
+  .ing-list .list-section, .steps-list .list-section{display:block; font-size:12.5px; font-weight:800; text-transform:uppercase; letter-spacing:.06em; color:var(--rose-deep); padding-bottom:4px; border-bottom:1.5px solid var(--rose-line); margin-top:10px;}
+  .ing-list .list-section:first-child, .steps-list .list-section:first-child{margin-top:0;}
+
   /* ---- Detail modal ---- */
   .detail-hero{width:100%; max-height:260px; object-fit:cover; display:block; border-radius:26px 26px 0 0;}
   .form-photos{display:grid; grid-template-columns:repeat(auto-fill, minmax(96px, 1fr)); gap:10px;}
@@ -405,6 +415,7 @@
     a{ color:#000 !important; text-decoration:none !important; }
     .source-link::after{ content:" (" attr(href) ")"; font-size:11px; word-break:break-all; }
     .step-badge{ background:none !important; border:1.5px solid #000 !important; color:#000 !important; }
+    .list-section{ color:#000 !important; border-color:#999 !important; break-after:avoid; }
   }
 
   /* Sub-recipes */
