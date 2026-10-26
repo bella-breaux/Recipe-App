@@ -89,6 +89,9 @@ If the recipe has a photo, you first pick its size: **Large** (full width across
 (beside the title) or **None**. Small usually fits a whole recipe on one page. Your choice is remembered
 on that device. The print layout uses compact type and puts the ingredients in two columns.
 
+Included recipes (like a lemon curd attached to a cake) print as their own recipe on a new page,
+with a "For:" line naming the recipe they belong to.
+
 ## Instagram links, videos and genres
 
 - **Genres**: tag recipes with things like Asian, Italian or Vegan (tick as many as you like, or add

@@ -1491,14 +1491,17 @@ function subRecipesHtml(r, seen, depth){
       if(rec.servings) bits.push(servingsText(rec.servings));
       if(cleanTimeText(rec.totalTime)) bits.push(cleanTimeText(rec.totalTime));
       const nested = depth < 2 ? subRecipesHtml(rec, seen, depth+1) : "";
+      // The photo and "For: …" line only show when printing, where each included recipe gets its own page.
       return `<section class="sub-recipe">
+        ${rec.imageUrl ? `<div class="sub-photo-wrap print-only"><img class="detail-hero sub-photo" src="${escapeAttr(rec.imageUrl)}" alt=""></div>` : ""}
         ${c.label ? `<div class="sub-label">${escapeHtml(c.label)}</div>` : ""}
+        <div class="sub-for print-only">For: ${escapeHtml(r.title||"Untitled recipe")}</div>
         <div class="sub-head"><h3 class="display">${escapeHtml(rec.title||"Untitled recipe")}</h3>
           <button type="button" class="link-btn" data-open="${escapeAttr(rec.id)}">Open recipe →</button></div>
         ${bits.length ? `<div class="sub-meta">${escapeHtml(bits.join(" · "))}</div>` : ""}
         <h4>Ingredients</h4><ul class="ing-list">${buildIngHtml(rec)}</ul>
         <h4>Steps</h4><ol class="steps-list">${buildStepsHtml(rec)}</ol>
-        ${rec.notes ? `<div class="notes-box" style="margin-top:12px;">${escapeHtml(rec.notes)}</div>` : ""}
+        ${rec.notes ? `<h4>Notes</h4><div class="notes-box">${escapeHtml(rec.notes)}</div>` : ""}
         ${nested}
       </section>`;
     }).join("");
@@ -1565,11 +1568,11 @@ function openDetail(id){
         <ol class="steps-list">${stepsHtml}</ol>
       </div>
 
-      ${subsHtml ? `<div class="detail-section"><h3>Included recipes</h3>${subsHtml}</div>` : ""}
-
       ${r.notes ? `<div class="detail-section"><h3>Notes</h3><div class="notes-box">${escapeHtml(r.notes)}</div></div>` : ""}
       ${recipeCreationsHtml(r)}
       ${r.sourceUrl ? `<div class="detail-section"><a class="source-link" href="${escapeAttr(r.sourceUrl)}" target="_blank" rel="noopener">View original source →</a></div>` : ""}
+      ${/* Last, so when printing each included recipe follows the whole main recipe on its own page */""}
+      ${subsHtml ? `<div class="detail-section included-section"><h3>Included recipes</h3>${subsHtml}</div>` : ""}
     </div>
   `;
   document.getElementById("detailModalInner").querySelectorAll("[data-open]").forEach(b=>b.addEventListener("click", ()=>{
@@ -1643,9 +1646,12 @@ function setPrintPhoto(choice){
   document.querySelectorAll("#printPhotoToggle button").forEach(b=>b.classList.toggle("active", b.dataset.photo===choice));
   document.getElementById("printPhotoHint").textContent = PRINT_PHOTO_HINTS[choice];
 }
+// True when the open recipe or any recipe included in it has a photo.
+function printHasPhoto(){
+  return !!document.querySelector("#detailModalInner .detail-hero");
+}
 function openPrintOptions(){
-  const r = recipes.find(x=>x.id===document.getElementById("detailOverlay").dataset.recipeId);
-  if(!r || !r.imageUrl) return printRecipe();     // nothing to size, print straight away
+  if(!printHasPhoto()) return printRecipe();     // nothing to size, print straight away
   setPrintPhoto(printPhoto);
   document.getElementById("printOverlay").classList.remove("hidden");
 }
@@ -1657,7 +1663,7 @@ document.getElementById("doPrintBtn").addEventListener("click", ()=>{ closePrint
 
 function printRecipe(){
   const r = recipes.find(x=>x.id===document.getElementById("detailOverlay").dataset.recipeId);
-  document.body.dataset.printPhoto = (r && r.imageUrl) ? printPhoto : "none";
+  document.body.dataset.printPhoto = printHasPhoto() ? printPhoto : "none";
   const oldTitle = document.title;
   if(r && r.title) document.title = r.title;     // becomes the suggested file name when saving as PDF
   const restore = ()=>{ document.title = oldTitle; window.removeEventListener("afterprint", restore); };
