@@ -277,7 +277,7 @@
   .modal-actions{display:flex; justify-content:flex-end; gap:10px; margin-top:8px;}
 
   /* Preview / edit form after parsing */
-  .ing-row{display:grid; grid-template-columns:70px 90px 1fr 30px; gap:8px; margin-bottom:8px; align-items:center;}
+  .ing-row{display:grid; grid-template-columns:20px 64px 84px 1fr 26px; gap:8px; margin-bottom:8px; align-items:center;}
   .ing-row input, .ing-row select{padding:9px 10px; border-radius:10px; border:1.5px solid var(--rose-line); background:var(--blush); color:var(--ink); font-size:13.5px; width:100%;}
   .ing-remove{background:none; border:none; color:var(--ink-soft); cursor:pointer; font-size:16px;}
   .step-row{display:flex; gap:8px; margin-bottom:8px; align-items:flex-start;}
@@ -287,6 +287,15 @@
   .small-add{background:none; border:1.5px dashed var(--rose-line); border-radius:10px; padding:8px 12px; font-size:13px; font-weight:700; color:var(--ink-soft); cursor:pointer; width:100%; margin-top:2px;}
 
   /* Sub-section headings (e.g. "Crumble topping") */
+  .drag-handle{cursor:grab; touch-action:none; user-select:none; color:var(--ink-soft); font-size:16px; line-height:1; width:20px; flex:none; text-align:center; padding:6px 0; border-radius:6px;}
+  .drag-handle:hover{color:var(--rose-deep); background:var(--rose-line);}
+  .is-sorting, .is-sorting *{cursor:grabbing !important; user-select:none;}
+  .dragging{position:relative; z-index:2; opacity:.92; box-shadow:0 8px 20px -8px rgba(64,35,52,.45); border-radius:12px; background:var(--card);}
+  .step-row .drag-handle{margin-top:6px;}
+  @media (max-width:480px){
+    .ing-row{grid-template-columns:18px 50px 68px 1fr 22px; gap:6px;}
+    .ing-row input, .ing-row select{padding:9px 7px;}
+  }
   .small-add-row{display:flex; gap:8px;}
   .small-add-row .small-add{flex:1;}
   .section-row{display:flex; gap:6px; align-items:center; margin:14px 0 8px;}
@@ -434,7 +443,8 @@
     .detail-section h3{ margin:0 0 5px !important; font-size:11.5pt !important; }
     .ing-list{ display:block !important; column-count:2; column-gap:8mm; }
     .ing-list li{ font-size:10pt !important; gap:5px !important; margin-bottom:3px; }
-    .ing-qty{ min-width:16mm !important; }
+    .ing-qty{ min-width:20mm !important; white-space:nowrap; }
+    .ing-list.ing-few{ column-count:1; }   /* a short part (3 or 4 items) reads better as one list */
     /* Each sub-section: heading across the full width, its own ingredients in two columns below */
     .ing-list > .ing-group{ column-span:all; margin:0 !important; break-inside:auto !important; }
     .ing-list > .ing-group + .ing-group{ margin-top:6px !important; }

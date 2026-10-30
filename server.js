@@ -66,7 +66,9 @@ function sanitizeGenres(list) {
   return out.slice(0, 3);
 }
 // Recipes made of parts (a bread with a crumble topping, a cake with a glaze) keep each part under its own heading.
-const SECTION_RULE = `- If the recipe has separate parts (for example a crumble or streusel topping, a glaze, a filling, a sauce), put a heading entry {"section": "Crumble topping"} in "ingredients" right before that part's ingredients, and a matching {"section": "Crumble topping"} in "instructions" before that part's steps. Name the main part too (for example {"section": "Bread"}) when there are other parts. Keep each ingredient under the part it belongs to, even if the same ingredient (like flour or sugar) appears in more than one part. If the recipe has only one part, use no headings.`;
+const SECTION_RULE = `- If the recipe has separate parts (for example a crumble or streusel topping, a glaze, a filling, a sauce), put a heading entry {"section": "Crumble topping"} in "ingredients" right before that part's ingredients, and a matching {"section": "Crumble topping"} in "instructions" before that part's steps. Name the main part too (for example {"section": "Bread"}) when there are other parts. Keep each ingredient under the part it belongs to, even if the same ingredient (like flour or sugar) appears in more than one part. If the recipe has only one part, use no headings. Lines like "For the Raspberry Frosting" are part headings.
+- If the recipe names pan sizes or equipment (for example "three 9-inch cake pans" or an "Equipment" list), mention the specific pans with their count and size in every step that pours, divides or bakes the batter in them (for example "Divide the batter between the three 9-inch cake pans"), and mention other listed equipment in the step that uses it.
+- Ignore lines inside the instructions that only repeat ingredient amounts.`;
 const GENRE_RULE = `- "genres": up to 3 that fit, chosen ONLY from: ${GENRES.join(", ")}. Use [] if none fit.
 - "estimated" is true only for an amount you guessed rather than read; otherwise false.
 ${SECTION_RULE}`;
@@ -88,7 +90,7 @@ ${GENRE_RULE}
 
 Recipe text:
 """
-${text.slice(0, 6000)}
+${text.slice(0, 12000)}
 """`;
 }
 function imagePrompt() {
@@ -185,8 +187,8 @@ app.post("/api/ai/parse-text", async (req, res) => {
   try {
     const text = (req.body.text || "").trim();
     if (!text) return res.status(400).json({ error: "No text provided." });
-    const data = await callOllama({ prompt: textParsePrompt(text) });
-    if (data && typeof data === "object" && !data.noRecipeFound) tidyRecipe(data);
+    const data = await callOllama({ prompt: textParsePrompt(stripIngredientRepeats(text)) });
+    if (data && typeof data === "object" && !data.noRecipeFound) tidyRecipe(data, text);
     res.json(data);
   } catch (e) { handleAiError(e, res); }
 });
@@ -444,10 +446,10 @@ app.post("/api/ai/import-url", async (req, res) => {
     if (!imageUrl) imageUrl = metaContent(html, "og:image");
     if (imageUrl) { try { imageUrl = new URL(imageUrl, page.finalUrl).toString(); } catch (e) { imageUrl = null; } }
 
-    const recipe = await callOllama({ prompt: textParsePrompt(text) });
+    const recipe = await callOllama({ prompt: textParsePrompt(stripIngredientRepeats(text)) });
     const knownMins = node ? structuredTotalMinutes(node) : null;
     if (recipe && typeof recipe === "object") {
-      tidyRecipe(recipe);
+      tidyRecipe(recipe, text);
       if (knownMins) recipe.totalTime = minutesToLabel(knownMins);
     }
     res.json({ recipe, imageUrl: imageUrl || null, foundStructuredData: !!node });
@@ -466,6 +468,119 @@ function handleAiError(e, res) {
   if (e.code === "import_failed") return res.status(400).json({ error: e.message, code: e.code });
   if (e.code === "no_vision_model" || e.code === "ollama_unreachable") return res.status(400).json({ error: e.message, code: e.code });
   res.status(500).json({ error: e.message || "AI parsing failed.", code: e.code || "upstream_error" });
+}
+
+// ---------- Using the original recipe text to fill gaps the AI leaves ----------
+// Recipe sites print ingredient groups as "For the Raspberry Frosting" (no colon), and many repeat the
+// ingredients under every step. The helpers below read that structure straight from the text, so the
+// result doesn't depend on how careful the AI model was.
+const FRACTIONS = { "½": 0.5, "¼": 0.25, "¾": 0.75, "⅓": 1 / 3, "⅔": 2 / 3, "⅛": 0.125, "⅜": 0.375, "⅝": 0.625, "⅞": 0.875 };
+function leadingAmount(line) {
+  const m = String(line).trim().match(/^(\d+(?:\.\d+)?)?(?:\s*(?:and\s+)?([½¼¾⅓⅔⅛⅜⅝⅞]|\d+\/\d+))?/);
+  if (!m || (!m[1] && !m[2])) return null;
+  let n = m[1] ? parseFloat(m[1]) : 0;
+  if (m[2]) n += FRACTIONS[m[2]] !== undefined ? FRACTIONS[m[2]] : (() => { const [a, b] = m[2].split("/"); return +a / +b; })();
+  return n || null;
+}
+const STOP_WORDS = new Set("a an and or of the for to at in with into on cup cups tbsp tsp tablespoon tablespoons teaspoon teaspoons oz ounce ounces lb lbs pound pounds g grams kg ml l large small medium softened room temperature packed".split(" "));
+function wordsOf(s) {
+  return String(s || "").toLowerCase().replace(/[^a-z\s-]/g, " ").split(/[\s-]+/).filter(w => w.length > 2 && !STOP_WORDS.has(w));
+}
+function isGroupHeading(line) {
+  const t = line.trim();
+  if (!t || /\d/.test(t) || t.length > 60) return false;
+  const words = t.split(/\s+/).length;
+  if (words > 7) return false;
+  return /^for\s+/i.test(t) || /:$/.test(t) || (/^[A-Z][A-Z &]+$/.test(t) && words <= 4);
+}
+// [{name, lines:[...]}] from the Ingredients block, or [] when the text has fewer than two groups.
+function ingredientGroupsFromText(text) {
+  const lines = String(text || "").split(/\r?\n/);
+  const start = lines.findIndex(l => /^\s*ingredients\s*:?\s*$/i.test(l));
+  if (start < 0) return [];
+  const groups = [];
+  for (let i = start + 1; i < lines.length; i++) {
+    const l = lines[i].trim();
+    if (/^(instructions|directions|method|steps|preparation)\s*:?$/i.test(l)) break;
+    if (!l || /^https?:\/\//i.test(l)) continue;
+    if (isGroupHeading(l)) groups.push({ name: sectionName(l), lines: [] });
+    else if (groups.length) groups[groups.length - 1].lines.push({ text: l, words: wordsOf(l), qty: leadingAmount(l), used: false });
+  }
+  const real = groups.filter(g => g.lines.length);
+  return real.length >= 2 ? real : [];
+}
+function lineMatches(ing, line, checkQty) {
+  const w = wordsOf(ing.name || ing.raw);
+  if (!w.length || !w.every(x => line.words.includes(x))) return false;
+  if (checkQty && typeof ing.quantity === "number" && line.qty !== null) return Math.abs(ing.quantity - line.qty) < 0.02;
+  return true;
+}
+// Adds sub-section headings to the ingredients when the AI didn't, using the groups printed in the text.
+function applySourceSections(recipe, text) {
+  if (!recipe || !Array.isArray(recipe.ingredients)) return;
+  if (recipe.ingredients.some(i => i && i.section !== undefined)) return;
+  const groups = ingredientGroupsFromText(text);
+  if (!groups.length) return;
+  let g = 0, current = -1;
+  const out = [];
+  for (const ing of recipe.ingredients) {
+    let found = -1;
+    for (const checkQty of [true, false]) {
+      for (let k = g; k < groups.length && found < 0; k++) {
+        const line = groups[k].lines.find(l => !l.used && lineMatches(ing, l, checkQty));
+        if (line) { line.used = true; found = k; }
+      }
+      if (found >= 0) break;
+    }
+    if (found >= 0) g = found;
+    if (g !== current) { out.push({ section: groups[g].name }); current = g; }
+    out.push(ing);
+  }
+  recipe.ingredients = out;
+}
+// Drops the lines some recipe sites print under each step that only repeat its ingredients
+// ("1 1/2 cups hot water, 1 cup cocoa powder, ..."), so the AI doesn't fold them into the steps.
+function stripIngredientRepeats(text) {
+  const lines = String(text || "").split(/\r?\n/);
+  const start = lines.findIndex(l => /^\s*(instructions|directions|method)\s*:?\s*$/i.test(l));
+  if (start < 0) return text;
+  const groups = ingredientGroupsFromText(text);
+  const known = new Set();
+  const ingStart = lines.findIndex(l => /^\s*ingredients\s*:?\s*$/i.test(l));
+  for (let i = ingStart + 1; i > 0 && i < start; i++) wordsOf(lines[i]).forEach(w => known.add(w));
+  groups.forEach(gr => gr.lines.forEach(l => l.words.forEach(w => known.add(w))));
+  return lines.filter((l, i) => {
+    if (i <= start) return true;
+    const t = l.trim();
+    if (!t.includes(",") || /[.!?](\s|$)/.test(t.replace(/\d\.\d/g, ""))) return true;
+    const parts = t.split(",").map(p => p.trim()).filter(Boolean);
+    const repeats = parts.filter(p => { const w = wordsOf(p); return w.length && w.every(x => known.has(x)); });
+    return repeats.length < Math.max(2, parts.length * 0.6);
+  }).join("\n");
+}
+// Pan sizes: when the recipe names its pans ("three 9-inch cake pans"), say so in the steps that pour,
+// divide or spread batter into the pans, unless that step already gives a size.
+function panSizeFromText(text) {
+  const m = String(text || "").match(/\b((?:one|two|three|four|five|six|a|an|\d+)\s+)?(\d+(?:\s*(?:x|by|×)\s*\d+)?)[\s-]*(?:inch|in\.|")\s+((?:[a-z]+\s+){0,2}?(?:pans?|tins?|dish(?:es)?|skillets?|molds?|moulds?))\b/i);
+  if (!m) return null;
+  return ((m[1] || "") + m[2].replace(/\s*(?:by|×)\s*/i, "x").replace(/\s+/g, "") + "-inch " + m[3]).trim().replace(/^(a|an)\s+/i, "");
+}
+function addPanSizes(recipe, text) {
+  if (!recipe || !Array.isArray(recipe.instructions)) return;
+  const size = panSizeFromText(text);
+  if (!size) return;
+  recipe.instructions = recipe.instructions.map(s => {
+    if (typeof s !== "string") return s;
+    if (!/\b(pour|divide|transfer|spread|scrape|fill)\b/i.test(s) || !/\b(pans?|tins?|dish(es)?|skillets?|molds?)\b/i.test(s)) return s;
+    if (/\d\s*[-‑]?\s*(inch|in\.|")|\d+\s*x\s*\d+/i.test(s)) return s;
+    // "between the three pans" -> "between the three 9-inch cake pans"
+    const count = (size.match(/^(one|two|three|four|five|six|\d+)\s/i) || [])[1];
+    if (count) {
+      const re = new RegExp("\\b" + count + "\\s+(?:prepared\\s+)?(?:cake\\s+|round\\s+|baking\\s+)?(pans?|tins?)\\b", "i");
+      if (re.test(s)) return s.replace(re, size);
+    }
+    return s.replace(/\b(pans?|tins?|dish(?:es)?|skillets?|molds?)\b/i, m0 => `${m0} (${size})`);
+  });
 }
 
 // ---------- Instagram links and videos ----------
@@ -516,7 +631,7 @@ function tidySections(list, isSteps) {
   if (out.filter(x => x && x.section !== undefined).length === 1 && out[0] && out[0].section !== undefined) out.shift();
   return out;
 }
-function tidyRecipe(r) {
+function tidyRecipe(r, sourceText) {
   if (!r || typeof r !== "object") return r;
   r.totalTime = cleanTimeText(r.totalTime);
   r.genres = sanitizeGenres(r.genres);
@@ -525,6 +640,7 @@ function tidyRecipe(r) {
     r.ingredients.forEach(i => { if (i && typeof i === "object" && i.section === undefined) i.estimated = !!i.estimated && typeof i.quantity === "number"; });
   }
   if (Array.isArray(r.instructions)) r.instructions = tidySections(r.instructions, true);
+  if (sourceText) { applySourceSections(r, sourceText); addPanSizes(r, sourceText); }
   return r;
 }
 function missingAmounts(recipe) {

@@ -814,6 +814,29 @@ function statusLoading(msg){ setStatus(`<div class="status-line"><div class="spi
 function statusError(msg){ setStatus(`<div class="error-line">${escapeHtml(msg)}</div>`); }
 
 // ---------- PDF text + thumbnail extraction ----------
+// Rebuild the page's lines from the PDF's text pieces, in reading order (top to bottom, left to right).
+// PDFs often store text in drawing order instead, e.g. every bold heading first, which would separate
+// headings like "For the Raspberry Frosting" from the ingredients under them.
+function pdfPageText(items){
+  const pieces = items.filter(it=>it && typeof it.str === "string" && it.str.trim() && it.transform)
+    .map(it=>({str: it.str, x: it.transform[4], y: it.transform[5], w: it.width || 0, h: Math.abs(it.transform[3]) || it.height || 10}));
+  pieces.sort((a,b)=> (b.y - a.y) || (a.x - b.x));
+  const lines = [];
+  for(const p of pieces){
+    const line = lines.find(l=>Math.abs(l.y - p.y) <= Math.max(2, Math.min(l.h, p.h) * 0.4));
+    if(line) line.pieces.push(p); else lines.push({y: p.y, h: p.h, pieces: [p]});
+  }
+  lines.sort((a,b)=>b.y - a.y);
+  return lines.map(l=>{
+    l.pieces.sort((a,b)=>a.x - b.x);
+    let out = "", end = null;
+    for(const p of l.pieces){
+      if(end !== null && p.x - end > 1 && !/\s$/.test(out) && !/^\s/.test(p.str)) out += " ";
+      out += p.str; end = p.x + p.w;
+    }
+    return out.trim();
+  }).join("\n");
+}
 async function extractPdf(file){
   const buf = await file.arrayBuffer();
   const pdf = await pdfjsLib.getDocument({data: buf}).promise;
@@ -822,7 +845,7 @@ async function extractPdf(file){
   for(let i=1;i<=pageCount;i++){
     const page = await pdf.getPage(i);
     const content = await page.getTextContent();
-    text += content.items.map(it=>it.str).join(" ") + "\n";
+    text += pdfPageText(content.items) + "\n";
   }
   const page1 = await pdf.getPage(1);
   const viewport = page1.getViewport({scale: 1.0});
@@ -1182,15 +1205,53 @@ function roundEstimate(q){
 
 // A heading row in the editor. The arrows move the heading up or down past other rows,
 // which changes which ingredients or steps fall under it.
+// Drag to reorder: grab a row by its ⠿ handle (mouse or finger) and move it up or down.
+// Works for ingredients, steps and sub-section headings alike; moving a heading changes which rows fall under it.
+function makeSortable(list, onDrop){
+  let dragRow = null, lastY = 0, scroller = null, timer = null;
+  function placeAt(y){
+    const others = Array.from(list.children).filter(r=>r!==dragRow);
+    const before = others.find(r=>{ const b = r.getBoundingClientRect(); return y < b.top + b.height/2; });
+    if(before){ if(dragRow.nextElementSibling !== before) list.insertBefore(dragRow, before); }
+    else if(list.lastElementChild !== dragRow) list.appendChild(dragRow);
+  }
+  function autoScroll(){
+    if(!dragRow || !scroller) return;
+    const b = scroller.getBoundingClientRect();
+    const step = lastY < b.top + 50 ? -14 : lastY > b.bottom - 50 ? 14 : 0;
+    if(step){ scroller.scrollTop += step; placeAt(lastY); }
+  }
+  function end(){
+    if(!dragRow) return;
+    dragRow.classList.remove("dragging"); list.classList.remove("is-sorting");
+    dragRow = null; clearInterval(timer);
+    window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", end); window.removeEventListener("pointercancel", end);
+    onDrop();
+  }
+  function move(e){ if(!dragRow) return; e.preventDefault(); lastY = e.clientY; placeAt(lastY); }
+  list.addEventListener("pointerdown", (e)=>{
+    const handle = e.target.closest(".drag-handle");
+    if(!handle || e.button > 0) return;
+    const row = handle.closest(".ing-row, .step-row, .section-row");
+    if(!row || row.parentNode !== list) return;
+    e.preventDefault();
+    if(document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    dragRow = row; lastY = e.clientY;
+    scroller = list.closest(".modal");
+    row.classList.add("dragging"); list.classList.add("is-sorting");
+    timer = setInterval(autoScroll, 30);
+    window.addEventListener("pointermove", move, {passive:false});
+    window.addEventListener("pointerup", end); window.addEventListener("pointercancel", end);
+  });
+}
+makeSortable(document.getElementById("ingRows"), ()=>{});
+makeSortable(document.getElementById("stepRows"), ()=>renumberSteps());
+
 function sectionRow(text, onChange){
   const row = document.createElement("div");
   row.className = "section-row";
-  row.innerHTML = `<input type="text" class="section-input" maxlength="60" placeholder="Sub-section name, e.g. Crumble topping" value="${escapeAttr(text||"")}">
-    <button type="button" class="comp-btn sec-up" title="Move up">↑</button>
-    <button type="button" class="comp-btn sec-down" title="Move down">↓</button>
+  row.innerHTML = `<span class="drag-handle" title="Drag to move" aria-hidden="true">⠿</span><input type="text" class="section-input" maxlength="60" placeholder="Sub-section name, e.g. Crumble topping" value="${escapeAttr(text||"")}">
     <button type="button" class="ing-remove" title="Remove sub-section">✕</button>`;
-  row.querySelector(".sec-up").addEventListener("click", ()=>{ const p = row.previousElementSibling; if(p){ row.parentNode.insertBefore(row, p); onChange(); } });
-  row.querySelector(".sec-down").addEventListener("click", ()=>{ const n = row.nextElementSibling; if(n){ row.parentNode.insertBefore(n, row); onChange(); } });
   row.querySelector(".ing-remove").addEventListener("click", ()=>{ row.remove(); onChange(); });
   return row;
 }
@@ -1216,6 +1277,7 @@ function addIngRow(ing){
   const unitOptions = ["", "cup","tbsp","tsp","fl_oz","oz","lb","g","kg","ml","l","pinch","count"]
     .map(u=>`<option value="${u}" ${u===(ing.unit||"")?"selected":""}>${u===""?"—":UNIT_LABEL[u]||u}</option>`).join("");
   row.innerHTML = `
+    <span class="drag-handle" title="Drag to move" aria-hidden="true">⠿</span>
     <input type="text" class="ing-qty-input ${ing.estimated?"est":""}" ${ing.estimated?'title="Estimated from the video — check this amount"':""} value="${ing.quantity!=null?escapeAttr(formatQty(ing.quantity, !METRIC_UNITS.includes(ing.unit))):""}" placeholder="qty">
     <select class="ing-unit-input">${unitOptions}</select>
     <input type="text" class="ing-name-input" value="${escapeAttr(ingredientLabel(ing))}" placeholder="ingredient">
@@ -1239,7 +1301,7 @@ function addStepRow(text){
   const row = document.createElement("div");
   row.className = "step-row";
   const num = wrap.children.length + 1;
-  row.innerHTML = `<div class="step-num">${num}</div><textarea>${escapeHtml(text||"")}</textarea><button type="button" class="ing-remove step-remove" title="Remove step">✕</button>`;
+  row.innerHTML = `<span class="drag-handle" title="Drag to move" aria-hidden="true">⠿</span><div class="step-num">${num}</div><textarea>${escapeHtml(text||"")}</textarea><button type="button" class="ing-remove step-remove" title="Remove step">✕</button>`;
   row.querySelector(".step-remove").addEventListener("click", ()=>{ row.remove(); renumberSteps(); });
   wrap.appendChild(row);
   renumberSteps();
@@ -1455,7 +1517,7 @@ function buildIngHtml(r){
   });
   return groups.filter(g=>g.items.length).map(g=>`<li class="ing-group">
       ${g.name ? `<div class="list-section">${escapeHtml(g.name)}</div>` : ""}
-      <ul class="ing-list ing-sub">${g.items.map(ingItemHtml).join("")}</ul>
+      <ul class="ing-list ing-sub${g.items.length <= 4 ? " ing-few" : ""}">${g.items.map(ingItemHtml).join("")}</ul>
     </li>`).join("");
 }
 function ingItemHtml(ing){
