@@ -32,6 +32,9 @@ app.get("/vendor/supabase.js", (req, res) => {
   res.sendFile(path.join(__dirname, "node_modules", "@supabase", "supabase-js", "dist", "umd", "supabase.js"));
 });
 
+// The GitHub Pages copy (phone app) gets its Supabase settings from config.js; here they come from /api/config.
+app.get("/config.js", (req, res) => { res.type("application/javascript").send("window.RECIPE_BOX_CONFIG = null;\n"); });
+
 // Settings for the browser. The publishable key is designed to be public: what each
 // person can see is enforced by row-level security inside the database.
 app.get("/api/config", (req, res) => {

@@ -70,6 +70,25 @@ Note: Ollama is local to each computer, so AI features (organizing text, photos,
 link import) only work on machines where Ollama is running. Viewing, editing,
 searching and unit conversion work anywhere.
 
+## Using it on your phone
+
+The front end is published to GitHub Pages by the **Deploy phone app** workflow at
+`https://bella-breaux.github.io/recipe-app/`. Open it in Chrome on your phone, sign in, then use
+**⋮ → Add to Home screen** (or **Install app**) to get a Recipe Box icon.
+
+On the phone you can browse, search, edit, print and type in recipes as usual. Anything that needs
+the AI (a link, Instagram post, pasted text, photo or PDF) is saved to the **import queue** instead.
+The 🕒 **Queue** button shows each import and whether it's waiting, being organized, finished or failed.
+
+Whenever the Recipe Box is open on your laptop (and Ollama is running), it picks up waiting imports,
+organizes them and adds them to your box. It checks when it starts, when you switch back to the
+window, and every couple of minutes while it's open. Failed imports can be retried from the queue.
+
+Setup (once): the repository secrets `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`, and
+**Settings → Pages → Source: GitHub Actions**. For sign-up and password-reset emails to link back to
+the phone app, add `https://bella-breaux.github.io/recipe-app/` under Supabase
+**Authentication → URL Configuration → Redirect URLs**.
+
 ## Appearance and calories
 
 - **🎨 Appearance** (top bar): choose Match my device / Light / Dark, pick a ready-made theme,

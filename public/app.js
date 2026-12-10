@@ -43,18 +43,28 @@ let authMode = "signin";  // "signin" | "signup"
 const PHOTO_BUCKET = "recipe-photos";
 const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
 
+// localServer = true when the app is served by server.js on your laptop (AI available).
+// false when opened from GitHub Pages (e.g. on your phone): AI imports go to the queue instead.
+let localServer = false;
+
 async function boot(){
   try{
     const status = await fetchJson("/api/status");
-    if(!status.ollamaReachable){
+    localServer = !!(status && typeof status === "object" && "ollamaReachable" in status);
+    if(!localServer){ /* not our server */ }
+    else if(!status.ollamaReachable){
       showBanner(`Can't reach Ollama at the configured URL — AI features need "ollama serve" running on this computer. Adding recipes by hand still works.`);
     } else if(!status.visionModel){
       showBanner(`No vision model set for photo uploads — set OLLAMA_VISION_MODEL in .env if you want the "Upload a photo" pane to work.`);
     }
   }catch(e){ /* server not reachable yet — ignore, other calls will surface it */ }
 
+  document.body.classList.toggle("queue-mode", !localServer);
+  registerServiceWorker();
+
   let config = null;
-  try{ config = await fetchJson("/api/config"); }catch(e){ /* handled below */ }
+  if(localServer){ try{ config = await fetchJson("/api/config"); }catch(e){ /* handled below */ } }
+  if((!config || !config.configured) && window.RECIPE_BOX_CONFIG) config = window.RECIPE_BOX_CONFIG;
   if(!config || !config.configured || !window.supabase){
     showSetupNeeded(config && config.configured && !window.supabase);
     return;
@@ -72,7 +82,9 @@ function showSetupNeeded(libraryMissing){
   const empty = document.getElementById("emptyState");
   empty.innerHTML = libraryMissing
     ? '<div class="display">One more install step</div><p>Run <code>npm install</code> in the project folder, then restart the app.</p>'
-    : '<div class="display">Finish setting up Supabase</div><p>Add SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY to the .env file (see the README), then restart the app.</p>';
+    : localServer
+      ? '<div class="display">Finish setting up Supabase</div><p>Add SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY to the .env file (see the README), then restart the app.</p>'
+      : '<div class="display">Almost ready</div><p>This copy of the Recipe Box hasn\'t been connected to Supabase yet. Add the SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY repository secrets on GitHub, then re-run the "Deploy phone app" workflow.</p>';
   empty.classList.remove("hidden");
 }
 
@@ -87,8 +99,13 @@ async function handleAuthChange(event, session){
     await loadCategories();
     await loadRecipes();
     await loadCreations();
+    await refreshQueue();
+    processQueue();
   } else {
     currentUser = null;
+    queueItems = [];
+    renderQueueBadge();
+    closeQueue();
     if(window.Themes) Themes.detach();
     recipes = [];
     creations = [];
@@ -157,7 +174,7 @@ document.getElementById("authForm").addEventListener("submit", async (e)=>{
       const { error } = await sb.auth.signInWithPassword({ email, password });
       if(error) throw error;
     } else {
-      const { data, error } = await sb.auth.signUp({ email, password, options: { emailRedirectTo: location.origin } });
+      const { data, error } = await sb.auth.signUp({ email, password, options: { emailRedirectTo: appHomeUrl() } });
       if(error) throw error;
       if(!data.session){
         setAuthMode("signin");
@@ -175,7 +192,7 @@ document.getElementById("authReset").addEventListener("click", async ()=>{
   if(!sb) return;
   const email = document.getElementById("authEmail").value.trim();
   if(!email){ authMessage("Type your email above first, then click Forgot password.", true); return; }
-  const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin });
+  const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: appHomeUrl() });
   if(error) authMessage(friendlyAuthError(error), true);
   else authMessage("If that email has an account, a reset link is on its way.", false);
 });
@@ -186,7 +203,10 @@ document.getElementById("signOutBtn").addEventListener("click", async ()=>{
 // Pick up changes made on another computer when you come back to this window.
 window.addEventListener("focus", ()=>{
   if(sb && currentUser && Date.now() - lastLoadedAt > 30000) loadRecipes();
+  if(sb && currentUser){ refreshQueue(); processQueue(); }
 });
+// GitHub Pages serves the app from a sub-folder (/recipe-app/), so sign-in emails link back to this exact page.
+function appHomeUrl(){ return location.origin + location.pathname.replace(/index\.html$/, ""); }
 
 function showBanner(msg){
   const banner = document.createElement("div");
@@ -865,6 +885,10 @@ async function extractPdf(file){
 document.getElementById("importUrlBtn").addEventListener("click", async ()=>{
   const url = document.getElementById("sourceUrlInput").value.trim();
   if(!url){ statusError("Paste a recipe link first."); return; }
+  if(!localServer){
+    if(!/^https?:\/\/\S+$/i.test(url)){ statusError("That doesn't look like a web link — it should start with https://"); return; }
+    return enqueueImport({ kind:"url", source_url: url }, document.getElementById("textImageInput").files[0] || null, document.getElementById("importUrlBtn"));
+  }
   const isInsta = /^https?:\/\/([\w-]+\.)?(instagram\.com|instagr\.am)\//i.test(url);
   statusLoading(isInsta ? "Reading the Instagram post… if the amounts aren't written down I'll watch the video, which can take a few minutes." : "Fetching the page and reading the recipe…");
   try{
@@ -885,6 +909,10 @@ document.getElementById("parseTextBtn").addEventListener("click", async ()=>{
   const text = document.getElementById("textInput").value.trim();
   if(!text){ statusError("Paste some recipe text first."); return; }
   const file = document.getElementById("textImageInput").files[0] || null;
+  if(!localServer){
+    const src = document.getElementById("sourceUrlInput").value.trim();
+    return enqueueImport({ kind:"text", text_content: text.slice(0, 60000), source_url: /^https?:\/\//i.test(src) ? src : null }, file, document.getElementById("parseTextBtn"));
+  }
   pendingImageBlob = file;
   pendingRemoteImageUrl = null;
   statusLoading("Organizing your recipe…");
@@ -921,6 +949,7 @@ document.getElementById("parseVideoBtn").addEventListener("click", async ()=>{
 document.getElementById("parsePhotoBtn").addEventListener("click", async ()=>{
   const file = document.getElementById("photoInput").files[0];
   if(!file){ statusError("Choose a photo first."); return; }
+  if(!localServer) return enqueueImport({ kind:"photo" }, file, document.getElementById("parsePhotoBtn"));
   statusLoading("Looking at the photo…");
   try{
     const fd = new FormData();
@@ -969,6 +998,7 @@ document.getElementById("parsePdfBtn").addEventListener("click", async ()=>{
       statusError("Couldn't find readable text in that PDF — try pasting the recipe text instead.");
       return;
     }
+    if(!localServer) return enqueueImport({ kind:"text", text_content: text.slice(0, 60000) }, thumbBlob, document.getElementById("parsePdfBtn"));
     pendingImageBlob = thumbBlob;
     statusLoading("Organizing the recipe…");
     const data = await fetchJson("/api/ai/parse-text", {
@@ -977,6 +1007,15 @@ document.getElementById("parsePdfBtn").addEventListener("click", async ()=>{
     showPreview(normalizeRecipe(data));
     setStatus("");
   }catch(e){ statusError(aiErrorMessage(e) || "Couldn't read that PDF. Try a different file, or paste the text instead."); }
+});
+
+document.getElementById("manualRecipeBtn").addEventListener("click", ()=>{
+  pendingImageBlob = document.getElementById("textImageInput").files[0] || null;
+  pendingRemoteImageUrl = null;
+  setStatus("");
+  showPreview(normalizeRecipe({}));
+  document.getElementById("pTitle").value = "";
+  document.getElementById("pTitle").focus();
 });
 
 function aiErrorMessage(e){
@@ -1372,7 +1411,7 @@ async function saveRecipe(){
   btn.disabled = true; btn.textContent = "Saving…";
   try{
     const fields = readRecipeForm();
-    if(fields.calories===null && fields.ingredients.length){
+    if(localServer && fields.calories===null && fields.ingredients.length){
       btn.textContent = "Estimating calories…";
       try{
         const n = await estimateCalories(fields, 60000);
@@ -2053,6 +2092,287 @@ document.getElementById("saveCreationBtn").addEventListener("click", async ()=>{
 });
 
 // ---------- helpers ----------
+// ---------- Import queue (phone → laptop) ----------
+// On the phone (no local server) AI imports are saved to the import_queue table in Supabase.
+// Whenever the Recipe Box is open on the laptop, it organizes waiting imports with Ollama and adds them to the box.
+let queueItems = [];
+let queuePoll = null;
+let processingQueue = false;
+const QUEUE_STATUS = { pending:"Waiting for your laptop", processing:"Organizing…", done:"Added to your box", failed:"Couldn't organize" };
+const QUEUE_ICON = { url:"🔗", text:"📝", photo:"📷" };
+
+async function refreshQueue(){
+  if(!sb || !currentUser) return;
+  const { data, error } = await sb.from("import_queue").select("*").order("created_at", { ascending:false }).limit(100);
+  if(error) return;
+  const paths = data.map(q=>q.photo_path).filter(Boolean);
+  if(paths.length){
+    const { data: signed } = await sb.storage.from(PHOTO_BUCKET).createSignedUrls(paths, 3600);
+    const byPath = {};
+    (signed||[]).forEach(d=>{ if(d.signedUrl) byPath[d.path] = d.signedUrl; });
+    data.forEach(q=>{ q._thumb = q.photo_path ? (byPath[q.photo_path] || null) : null; });
+  }
+  queueItems = data;
+  renderQueueBadge();
+  if(!document.getElementById("queueOverlay").classList.contains("hidden")) renderQueueList();
+}
+
+function renderQueueBadge(){
+  const open = queueItems.filter(q=>q.status !== "done");
+  const badge = document.getElementById("queueBadge");
+  badge.textContent = open.length;
+  badge.classList.toggle("hidden", !open.length);
+  badge.classList.toggle("has-failed", open.some(q=>q.status === "failed"));
+}
+
+function queueLabel(q){
+  if(q.kind === "url" && q.source_url){
+    try{ const u = new URL(q.source_url); return u.hostname.replace(/^www\./, "") + (u.pathname.length > 1 ? u.pathname.replace(/\/$/, "") : ""); }
+    catch(e){ return q.source_url; }
+  }
+  if(q.kind === "text"){
+    const line = String(q.text_content||"").split("\n").map(l=>l.trim()).find(Boolean) || "Pasted text";
+    return line.length > 70 ? line.slice(0, 70) + "…" : line;
+  }
+  return "Photo";
+}
+function timeAgo(iso){
+  const mins = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  if(mins < 1) return "just now";
+  if(mins < 60) return mins + " min ago";
+  const hrs = Math.round(mins / 60);
+  if(hrs < 24) return hrs + (hrs === 1 ? " hr ago" : " hrs ago");
+  const days = Math.round(hrs / 24);
+  return days + (days === 1 ? " day ago" : " days ago");
+}
+
+function renderQueueList(){
+  document.getElementById("queueIntro").textContent = localServer
+    ? "Imports saved from your phone. They're organized automatically while the Recipe Box is open on this computer."
+    : "These are organized and added to your box automatically the next time the Recipe Box is open on your laptop.";
+  const list = document.getElementById("queueList");
+  document.getElementById("queueEmpty").classList.toggle("hidden", queueItems.length > 0);
+  document.getElementById("clearDoneBtn").classList.toggle("hidden", !queueItems.some(q=>q.status === "done"));
+  document.getElementById("processNowBtn").classList.toggle("hidden", !queueItems.some(q=>q.status === "pending"));
+  list.innerHTML = queueItems.map(q=>{
+    const recipe = q.recipe_id ? recipes.find(r=>r.id === q.recipe_id) : null;
+    const title = recipe ? recipe.title : queueLabel(q);
+    const thumb = q._thumb ? `<img src="${escapeAttr(q._thumb)}" alt="">` : `<span>${QUEUE_ICON[q.kind] || "📄"}</span>`;
+    const spin = q.status === "processing" ? '<span class="spinner"></span>' : "";
+    return `<div class="q-item q-${escapeAttr(q.status)}" data-id="${escapeAttr(q.id)}">
+      <div class="q-thumb">${thumb}</div>
+      <div class="q-main">
+        <div class="q-title">${escapeHtml(title)}</div>
+        <div class="q-meta"><span class="q-pill">${spin}${escapeHtml(QUEUE_STATUS[q.status] || q.status)}</span><span>${escapeHtml(timeAgo(q.created_at))}</span></div>
+        ${q.status === "failed" && q.error ? `<div class="q-error">${escapeHtml(q.error)}</div>` : ""}
+      </div>
+      <div class="q-actions">
+        ${recipe ? '<button type="button" class="btn-ghost" data-act="open">View</button>' : ""}
+        ${q.status === "failed" ? '<button type="button" class="btn-ghost" data-act="retry">Retry</button>' : ""}
+        ${q.status !== "processing" ? '<button type="button" class="icon-btn" data-act="remove" title="Remove from queue" aria-label="Remove from queue">✕</button>' : ""}
+      </div>
+    </div>`;
+  }).join("");
+}
+
+function openQueue(){
+  document.getElementById("queueOverlay").classList.remove("hidden");
+  renderQueueList();
+  refreshQueue();
+  clearInterval(queuePoll);
+  queuePoll = setInterval(refreshQueue, 10000);
+}
+function closeQueue(){
+  document.getElementById("queueOverlay").classList.add("hidden");
+  clearInterval(queuePoll); queuePoll = null;
+}
+document.getElementById("queueBtn").addEventListener("click", openQueue);
+document.getElementById("noteOpenQueue").addEventListener("click", openQueue);
+document.getElementById("closeQueueBtn").addEventListener("click", closeQueue);
+document.getElementById("queueOverlay").addEventListener("click", (e)=>{ if(e.target.id === "queueOverlay") closeQueue(); });
+document.getElementById("parseStatus").addEventListener("click", (e)=>{ if(e.target.closest("#statusOpenQueue")) openQueue(); });
+document.getElementById("processNowBtn").addEventListener("click", ()=>processQueue());
+document.getElementById("clearDoneBtn").addEventListener("click", async ()=>{
+  const { error } = await sb.from("import_queue").delete().eq("status", "done");
+  if(error) alert("Couldn't clear the queue — " + error.message);
+  refreshQueue();
+});
+document.getElementById("queueList").addEventListener("click", async (e)=>{
+  const btn = e.target.closest("[data-act]");
+  if(!btn) return;
+  const q = queueItems.find(x=>x.id === btn.closest(".q-item").dataset.id);
+  if(!q) return;
+  if(btn.dataset.act === "open"){ closeQueue(); openDetail(q.recipe_id); return; }
+  btn.disabled = true;
+  if(btn.dataset.act === "retry"){
+    await sb.from("import_queue").update({ status:"pending", error:null }).eq("id", q.id);
+    await refreshQueue();
+    processQueue();
+  } else if(btn.dataset.act === "remove"){
+    if(q.status !== "done" && !confirm("Remove this import from the queue? It won't be added to your box.")){ btn.disabled = false; return; }
+    const { error } = await sb.from("import_queue").delete().eq("id", q.id);
+    if(error){ alert("Couldn't remove it — " + error.message); btn.disabled = false; return; }
+    if(q.status !== "done" && q.photo_path) await removePhoto(q.photo_path);   // a finished import's photo now belongs to the recipe
+    refreshQueue();
+  }
+});
+
+// Phone photos can be huge; shrink to a sensible size before uploading.
+async function shrinkImage(file, maxSide){
+  maxSide = maxSide || 2000;
+  try{
+    const bmp = await createImageBitmap(file);
+    const scale = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bmp.width * scale);
+    canvas.height = Math.round(bmp.height * scale);
+    canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise(res=>canvas.toBlob(res, "image/jpeg", 0.85));
+    if(blob) return blob;
+  }catch(e){ /* fall through */ }
+  if(PHOTO_TYPES.includes((file.type||"").toLowerCase())) return file;
+  throw new Error("That photo type isn't supported — use a JPG, PNG or WebP.");
+}
+
+async function enqueueImport(row, photo, btn){
+  if(!sb || !currentUser){ statusError("Sign in first."); return; }
+  if(btn) btn.disabled = true;
+  statusLoading(photo ? "Uploading the photo…" : "Saving to your queue…");
+  let photoPath = null;
+  try{
+    if(photo){
+      const blob = await shrinkImage(photo);
+      photoPath = currentUser.id + "/queue/" + crypto.randomUUID() + "." + photoExt(blob.type);
+      const up = await sb.storage.from(PHOTO_BUCKET).upload(photoPath, blob, { contentType: blob.type || "image/jpeg" });
+      if(up.error) throw up.error;
+    }
+    const { error } = await sb.from("import_queue").insert({ ...row, photo_path: photoPath });
+    if(error) throw error;
+    resetAddModal();
+    setStatus(`<div class="status-line" style="flex-wrap:wrap;">✓ Saved to your queue. It'll be organized and added to your box the next time the Recipe Box is open on your laptop. <button type="button" class="link-btn" id="statusOpenQueue">View queue</button></div>`);
+    document.getElementById("parseStatus").scrollIntoView({ behavior:"smooth", block:"nearest" });
+    refreshQueue();
+  }catch(e){
+    if(photoPath) removePhoto(photoPath);
+    statusError("Couldn't save to the queue — " + ((e && e.message) ? e.message : "check your connection and try again."));
+  }finally{ if(btn) btn.disabled = false; }
+}
+
+// ----- laptop side: turn waiting imports into recipes -----
+async function processQueue(){
+  if(!localServer || !sb || !currentUser || processingQueue) return;
+  processingQueue = true;
+  let more = false;
+  try{
+    // An import stuck "organizing" for 20+ minutes was interrupted (e.g. the laptop went to sleep) — put it back in line.
+    await sb.from("import_queue").update({ status:"pending" }).eq("status", "processing")
+      .lt("updated_at", new Date(Date.now() - 20*60000).toISOString());
+    const { data: waiting, error } = await sb.from("import_queue").select("*").eq("status", "pending")
+      .order("created_at", { ascending:true }).limit(10);
+    if(error || !waiting || !waiting.length) return;
+    let status = null;
+    try{ status = await fetchJson("/api/status"); }catch(e){ /* server busy */ }
+    if(!status || !status.ollamaReachable) return;   // leave them waiting until Ollama is running
+    for(const item of waiting){
+      // Claim it, so a second open window doesn't organize the same import twice.
+      const { data: claimed } = await sb.from("import_queue")
+        .update({ status:"processing", attempts:(item.attempts||0) + 1, error:null })
+        .eq("id", item.id).eq("status", "pending").select();
+      if(!claimed || !claimed.length) continue;
+      await refreshQueue();
+      try{
+        const recipeId = await processQueueItem(item);
+        await sb.from("import_queue").update({ status:"done", recipe_id: recipeId, error:null }).eq("id", item.id);
+      }catch(e){
+        if(e && e.code === "ollama_unreachable"){
+          await sb.from("import_queue").update({ status:"pending" }).eq("id", item.id);
+          break;
+        }
+        await sb.from("import_queue").update({ status:"failed", error: String((e && e.message) || "Something went wrong.").slice(0, 300) }).eq("id", item.id);
+      }
+      await refreshQueue();
+    }
+    more = waiting.length === 10;
+  }finally{
+    processingQueue = false;
+  }
+  if(more) processQueue();
+}
+
+async function processQueueItem(item){
+  const post = (url, body)=>fetchJson(url, { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body) });
+  let data, remoteImage = null, extraNote = "";
+  if(item.kind === "url"){
+    const res = await post("/api/ai/import-url", { url: item.source_url });
+    data = res && res.recipe;
+    remoteImage = (res && res.imageUrl) || null;
+  } else if(item.kind === "text"){
+    data = await post("/api/ai/parse-text", { text: item.text_content || "" });
+  } else if(item.kind === "photo"){
+    if(!item.photo_path) throw new Error("The photo is missing.");
+    const dl = await sb.storage.from(PHOTO_BUCKET).download(item.photo_path);
+    if(dl.error || !dl.data) throw new Error("Couldn't download the photo from storage.");
+    const fd = new FormData();
+    fd.append("image", dl.data, "photo." + photoExt(dl.data.type));
+    data = await fetchJson("/api/ai/parse-image", { method:"POST", body: fd });
+    if(data && data.noRecipeFound){
+      const dish = data.dishGuess || "the dish";
+      data = await post("/api/ai/dish-recipe", { dishName: dish });
+      extraNote = "Starting-point recipe drafted from a photo of " + dish + " — check the amounts and steps.";
+    }
+  } else {
+    throw new Error("Unknown import type.");
+  }
+  if(!data || typeof data !== "object" || data.noRecipeFound){
+    throw new Error(item.kind === "url" ? "Couldn't find a recipe on that page." : "Couldn't find a recipe in that " + item.kind + ".");
+  }
+
+  const r = normalizeRecipe(data);
+  const ingredients = r.ingredients.filter(i=>isSection(i) || i.raw || i.name).map(i=>{
+    if(isSection(i)) return i;
+    const label = ingredientLabel(i) || i.raw || i.name;   // amounts live in their own fields, same as the edit form saves
+    return { quantity:i.quantity, unit:i.unit, raw:label, name:label, estimated: !!i.estimated && i.quantity !== null };
+  });
+  const fields = {
+    title: r.title, category: r.category, servings: r.servings, total_time: r.totalTime,
+    genres: r.genres, components: [],
+    calories: r.calories, calories_estimated: r.calories !== null && r.caloriesEstimated,
+    ingredients, instructions: r.instructions.filter(x=>isSection(x) ? x.section : x),
+    notes: [r.notes, extraNote].filter(Boolean).join("\n\n"),
+    source_url: item.source_url || null
+  };
+  if(fields.calories === null && onlyIngredients(ingredients).length){
+    try{
+      const n = await estimateCalories(fields, 90000);
+      if(n !== null){ fields.calories = n; fields.calories_estimated = true; }
+    }catch(e){ /* save without calories */ }
+  }
+
+  const id = crypto.randomUUID();
+  let imagePath = item.photo_path || null;   // a photo you picked on the phone wins over the page's photo
+  let uploadedPath = null;
+  if(!imagePath && remoteImage){
+    try{ uploadedPath = await uploadPhoto(id, await downloadRemoteImage(remoteImage)); imagePath = uploadedPath; }
+    catch(e){ /* the page's photo is optional */ }
+  }
+  const { data: row, error } = await sb.from("recipes").insert({ id, ...fields, image_path: imagePath, photos: [] }).select().single();
+  if(error){ if(uploadedPath) await removePhoto(uploadedPath); throw error; }
+  const created = toApp(row);
+  await signPhotoUrls([created]);
+  recipes.unshift(created);
+  renderTabs(); renderGrid();
+  return id;
+}
+
+// While the app is open on the laptop, check for new phone imports every couple of minutes.
+setInterval(()=>{ if(localServer && currentUser && document.visibilityState === "visible") { refreshQueue(); processQueue(); } }, 120000);
+
+// Lets Chrome on the phone install the app and open it even with a weak connection.
+function registerServiceWorker(){
+  if(!("serviceWorker" in navigator) || location.protocol !== "https:") return;
+  navigator.serviceWorker.register("sw.js").catch(()=>{});
+}
+
 function escapeHtml(s){
   return String(s==null?"":s).replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 }

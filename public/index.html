@@ -7,8 +7,12 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500&family=Nunito+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="icon" type="image/png" href="/favicon.png">
-<link rel="stylesheet" href="/styles.css">
+<link rel="icon" type="image/png" href="favicon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="theme-color" content="#e07f9c">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="stylesheet" href="styles.css">
 </head>
 <body>
 
@@ -31,6 +35,7 @@
       <button id="unitMetricBtn">Metric</button>
     </div>
     <button class="btn-primary" id="openAddBtn">+ New recipe</button>
+    <button class="btn-ghost queue-btn" id="queueBtn" type="button" title="Imports waiting to be organized">🕒 Queue<span class="queue-badge hidden" id="queueBadge">0</span></button>
     <button class="btn-ghost" id="themeBtn" type="button" title="Light/dark mode and themes">🎨 Appearance</button>
     <button class="btn-ghost" id="signOutBtn" type="button">Sign out</button>
   </div>
@@ -78,11 +83,12 @@
     <div class="modal-body">
 
       <div id="sourcePickArea">
+      <p class="queue-mode-note queue-only">📱 Your laptop isn't connected, so imports are saved to your <button type="button" class="link-btn" id="noteOpenQueue">queue</button> and organized automatically the next time the Recipe Box is open on your laptop.</p>
       <div class="seg" id="sourceSeg">
         <button data-pane="textPane" class="active">Paste text or link</button>
         <button data-pane="photoPane">Upload a photo</button>
         <button data-pane="pdfPane">Upload a PDF</button>
-        <button data-pane="videoPane">Upload a video</button>
+        <button data-pane="videoPane" class="local-only">Upload a video</button>
       </div>
 
       <!-- TEXT PANE -->
@@ -91,9 +97,10 @@
           <label for="sourceUrlInput">Recipe link</label>
           <div style="display:flex; gap:8px;">
             <input type="url" id="sourceUrlInput" placeholder="https://…" style="flex:1;">
-            <button type="button" class="btn-primary" id="importUrlBtn" style="box-shadow:none;">Import</button>
+            <button type="button" class="btn-primary" id="importUrlBtn" style="box-shadow:none;"><span class="local-only">Import</span><span class="queue-only">Save to queue</span></button>
           </div>
-          <p class="hint">Paste a link and click Import to pull the recipe and its photo automatically. Instagram reel and post links work too.</p>
+          <p class="hint local-only">Paste a link and click Import to pull the recipe and its photo automatically. Instagram reel and post links work too.</p>
+          <p class="hint queue-only">Paste a link (Instagram reels and posts work too). Your laptop pulls the recipe and its photo when it picks it up.</p>
         </div>
         <div class="field">
           <label for="textInput">Or paste the recipe text</label>
@@ -106,7 +113,8 @@
             <span id="textDropzoneLabel">Click to add a photo of the finished dish</span>
           </div>
         </div>
-        <button class="btn-primary" id="parseTextBtn" style="width:100%">Organize this recipe</button>
+        <button class="btn-primary" id="parseTextBtn" style="width:100%"><span class="local-only">Organize this recipe</span><span class="queue-only">Save to queue</span></button>
+        <button class="small-add" id="manualRecipeBtn" type="button" style="margin-top:10px;">✏️ Or type the recipe in yourself</button>
       </div>
 
       <!-- PHOTO PANE -->
@@ -119,7 +127,7 @@
           </div>
         </div>
         <p class="hint">If the photo shows written text, it's transcribed directly. If it's just a photo of food, the AI will guess the dish and offer a starting-point recipe.</p>
-        <button class="btn-primary" id="parsePhotoBtn" style="width:100%">Organize this recipe</button>
+        <button class="btn-primary" id="parsePhotoBtn" style="width:100%"><span class="local-only">Organize this recipe</span><span class="queue-only">Save to queue</span></button>
       </div>
 
       <!-- PDF PANE -->
@@ -132,7 +140,7 @@
           </div>
         </div>
         <p class="hint">The first page becomes the recipe's photo automatically.</p>
-        <button class="btn-primary" id="parsePdfBtn" style="width:100%">Organize this recipe</button>
+        <button class="btn-primary" id="parsePdfBtn" style="width:100%"><span class="local-only">Organize this recipe</span><span class="queue-only">Save to queue</span></button>
       </div>
 
       <!-- VIDEO PANE -->
@@ -214,7 +222,7 @@
           <label for="pCalories">Calories per serving</label>
           <div style="display:flex; gap:8px; align-items:center;">
             <input type="number" id="pCalories" min="0" max="20000" step="1" placeholder="e.g. 350" style="flex:1;">
-            <button type="button" class="btn-ghost" id="estimateCalBtn">✨ Estimate</button>
+            <button type="button" class="local-only btn-ghost" id="estimateCalBtn">✨ Estimate</button>
           </div>
           <p class="hint" id="calHint">Leave blank and we'll estimate it when you save.</p>
         </div>
@@ -420,11 +428,31 @@
   </div>
 </div>
 
+<!-- IMPORT QUEUE -->
+<div class="overlay hidden" id="queueOverlay">
+  <div class="modal">
+    <div class="modal-head">
+      <h2 class="display">Import queue</h2>
+      <button class="modal-close" id="closeQueueBtn" type="button">✕</button>
+    </div>
+    <div class="modal-body">
+      <p class="hint" id="queueIntro" style="margin-top:0;"></p>
+      <div id="queueList" class="queue-list"></div>
+      <div id="queueEmpty" class="queue-empty hidden">Nothing in the queue. Imports you save from your phone show up here.</div>
+      <div class="modal-actions" style="justify-content:space-between; flex-wrap:wrap;">
+        <button type="button" class="btn-ghost" id="clearDoneBtn">Clear finished</button>
+        <button type="button" class="btn-primary local-only" id="processNowBtn">Organize now</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- pdf.js -->
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" crossorigin="anonymous"></script>
-<script src="/vendor/supabase.js"></script>
-<script src="/theme.js"></script>
-<script src="/app.js"></script>
+<script src="vendor/supabase.js"></script>
+<script src="config.js"></script>
+<script src="theme.js"></script>
+<script src="app.js"></script>
 </body>
 </html>

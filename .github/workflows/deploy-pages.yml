@@ -1,0 +1,61 @@
+name: Deploy phone app
+
+# Publishes the front end (the public folder) to GitHub Pages so the Recipe Box works on your phone.
+# AI imports made there wait in the queue until the app is open on your laptop.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "public/**"
+      - "package-lock.json"
+      - ".github/workflows/deploy-pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci --omit=dev --ignore-scripts
+      - name: Build site
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_PUBLISHABLE_KEY" ]; then
+            echo "::error::Add SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          mkdir -p _site/vendor
+          cp -r public/. _site/
+          cp node_modules/@supabase/supabase-js/dist/umd/supabase.js _site/vendor/supabase.js
+          node -e 'const c={supabaseUrl:process.env.SUPABASE_URL.trim().replace(/\/$/,""),supabaseKey:process.env.SUPABASE_PUBLISHABLE_KEY.trim(),configured:true};require("fs").writeFileSync("_site/config.js","window.RECIPE_BOX_CONFIG = "+JSON.stringify(c)+";\n")'
+          touch _site/.nojekyll
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
