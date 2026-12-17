@@ -16,8 +16,10 @@ const OLLAMA_VISION_MODEL = process.env.OLLAMA_VISION_MODEL || "";
 // How much the model can "hold in mind" at once (prompt + answer). Ollama's default on an 8 GB GPU is only 4096,
 // which a long recipe or PDF overflows — the model then forgets its instructions and rambles until it times out.
 const OLLAMA_NUM_CTX = parseInt(process.env.OLLAMA_NUM_CTX, 10) || 8192;
-// Stop a reply that's still going after this long (a normal recipe takes well under a minute).
-const OLLAMA_TIMEOUT_MS = (parseInt(process.env.OLLAMA_TIMEOUT_SECONDS, 10) || 240) * 1000;
+// Long recipes on a laptop GPU can take several minutes, which is fine as long as the AI keeps writing.
+// Give up only if it goes quiet for this long, or runs past the overall limit.
+const OLLAMA_STALL_MS = (parseInt(process.env.OLLAMA_STALL_SECONDS, 10) || 90) * 1000;
+const OLLAMA_TIMEOUT_MS = (parseInt(process.env.OLLAMA_TIMEOUT_SECONDS, 10) || 900) * 1000;
 // USDA FoodData Central key for calorie lookups. Free key: https://fdc.nal.usda.gov/api-key-signup
 // DEMO_KEY works for testing but only allows ~30 lookups an hour.
 const USDA_API_KEY = (process.env.USDA_API_KEY || "").trim();
@@ -61,7 +63,7 @@ app.post("/api/fetch-image", async (req, res) => {
 });
 
 // ---------- AI parsing (done by your local Ollama model) ----------
-const RECIPE_JSON_SHAPE = `{"title": string, "servings": string, "totalTime": string, "category": one of ["Breakfast","Lunch","Dinner","Dessert","Baking","Snack","Drink","Appetizer","Other"], "ingredients": [{"quantity": number or null, "unit": one of ["cup","tbsp","tsp","fl_oz","oz","lb","g","kg","ml","l","pinch","count", null], "name": string, "raw": string, "estimated": boolean} or {"section": string}], "instructions": [string or {"section": string}, ...], "notes": string, "genres": [0 to 3 strings from the genre list]}`;
+const RECIPE_JSON_SHAPE = `{"title": string, "servings": string, "totalTime": string, "category": one of ["Breakfast","Lunch","Dinner","Dessert","Baking","Snack","Drink","Appetizer","Other"], "ingredients": [{"quantity": number or null, "unit": one of ["cup","tbsp","tsp","fl_oz","oz","lb","g","kg","ml","l","pinch","count", null], "name": string, "estimated"?: true, "raw"?: string} or {"section": string}], "instructions": [string or {"section": string}, ...], "notes": string, "genres": [0 to 3 strings from the genre list]}`;
 
 // Genre tags (cuisine / style). The AI picks from this list; you can add your own in the app.
 const GENRES = ["Asian","Chinese","Japanese","Korean","Thai","Vietnamese","Indian","Italian","Mexican","American","French","Mediterranean","Middle Eastern","Southern","Vegetarian","Vegan","Healthy","Comfort Food"];
@@ -78,7 +80,7 @@ const SECTION_RULE = `- If the recipe has separate parts (for example a crumble 
 - If the recipe names pan sizes or equipment (for example "three 9-inch cake pans" or an "Equipment" list), mention the specific pans with their count and size in every step that pours, divides or bakes the batter in them (for example "Divide the batter between the three 9-inch cake pans"), and mention other listed equipment in the step that uses it.
 - Ignore lines inside the instructions that only repeat ingredient amounts.`;
 const GENRE_RULE = `- "genres": up to 3 that fit, chosen ONLY from: ${GENRES.join(", ")}. Use [] if none fit.
-- "estimated" is true only for an amount you guessed rather than read; otherwise false.
+- Add "estimated": true only for an amount you guessed rather than read; otherwise leave "estimated" out.
 ${SECTION_RULE}`;
 
 function textParsePrompt(text) {
@@ -89,9 +91,8 @@ ${RECIPE_JSON_SHAPE}
 
 Rules:
 - "quantity" is a plain number (use decimals for fractions, e.g. 0.5 for half). Use null if there truly is no quantity (e.g. "salt to taste").
-- "unit" must be one of the listed options or null — pick the closest match, and put anything unusual in "raw" instead.
+- "unit" must be one of the listed options or null — pick the closest match. Only if the amount can't be expressed that way, add "raw" with the original line; otherwise leave "raw" out.
 - "name" is ONLY the ingredient itself plus any prep note (e.g. "unsalted butter, softened"). Never include the amount, the unit, or metric equivalents like "(113 grams)" in "name" — those belong in "quantity" and "unit".
-- "raw" is the original ingredient line as written.
 - "totalTime" is the TOTAL time (prep + cook) written in plain words like "3 hrs 30 mins" or "45 mins". Never output ISO codes like "PT3H30M". If no time is given, use "".
 ${GENRE_RULE}
 - Keep "notes" empty ("") if there are none.
@@ -151,7 +152,7 @@ async function callOllama({ prompt, imageBuffer, imageBuffers }) {
     prompt,
     stream: true,   // streamed, so a slow reply isn't cut off by Node's 5-minute wait-for-headers limit
     format: "json",
-    options: { temperature: 0.2, num_ctx: OLLAMA_NUM_CTX, num_predict: 4096 }
+    options: { temperature: 0.2, num_ctx: contextFor(prompt), num_predict: 4096 }
   };
   if (!images) body.think = false;   // Qwen3 etc. "think" out loud first by default — slow and not needed here
   if (images) {
@@ -159,15 +160,21 @@ async function callOllama({ prompt, imageBuffer, imageBuffers }) {
     if (images.length > 1) body.options.num_ctx = Math.max(OLLAMA_NUM_CTX, 12288);   // room for several frames
   }
 
-  const timeout = AbortSignal.timeout(OLLAMA_TIMEOUT_MS);
+  const ctrl = new AbortController();
+  let why = "";
+  const overall = setTimeout(() => { why = "total"; ctrl.abort(); }, OLLAMA_TIMEOUT_MS);
+  let stall = null;
+  const resetStall = () => { clearTimeout(stall); stall = setTimeout(() => { why = "stall"; ctrl.abort(); }, OLLAMA_STALL_MS); };
+  const timeout = ctrl.signal;
   const tooSlow = () => {
-    const err = new Error(
-      `The AI was still writing after ${Math.round(OLLAMA_TIMEOUT_MS / 1000)} seconds, so it was stopped. ` +
-      `Try again, or paste just the ingredients and steps if the recipe is very long.`
-    );
+    const err = new Error(why === "stall"
+      ? `The AI stopped responding for ${Math.round(OLLAMA_STALL_MS / 1000)} seconds, so the import was cancelled. Check the Ollama window, then try again.`
+      : `The AI was still writing after ${Math.round(OLLAMA_TIMEOUT_MS / 60000)} minutes, so it was stopped. Try again, or paste just the ingredients and steps.`);
     err.code = "ollama_timeout";
     return err;
   };
+  const finish = () => { clearTimeout(overall); clearTimeout(stall); };
+  resetStall();
   let resp;
   try {
     resp = await fetch(OLLAMA_URL + "/api/generate", {
@@ -183,6 +190,7 @@ async function callOllama({ prompt, imageBuffer, imageBuffers }) {
       });
     }
   } catch (e) {
+    finish();
     if (timeout.aborted) throw tooSlow();
     const err = new Error(
       `Couldn't reach Ollama at ${OLLAMA_URL}. Make sure Ollama is running ("ollama serve") and OLLAMA_URL in .env is correct.`
@@ -191,6 +199,7 @@ async function callOllama({ prompt, imageBuffer, imageBuffers }) {
     throw err;
   }
   if (!resp.ok) {
+    finish();
     const errBody = await resp.text().catch(() => "");
     const err = new Error(
       `Ollama returned an error (${resp.status}). Is "${model}" pulled? Run: ollama pull ${model}\n${errBody.slice(0, 300)}`
@@ -211,6 +220,19 @@ async function callOllama({ prompt, imageBuffer, imageBuffers }) {
       throw err;
     }
     text += chunk.response || "";
+    if (chunk.response) resetStall();
+  };
+  // Some models finish the JSON and then keep emitting blank lines; stop as soon as the object is complete.
+  let depth = 0, inStr = false, esc = false, started = false, scanned = 0;
+  const jsonDone = () => {
+    for (; scanned < text.length; scanned++) {
+      const c = text[scanned];
+      if (inStr) { if (esc) esc = false; else if (c === "\\") esc = true; else if (c === '"') inStr = false; continue; }
+      if (c === '"') inStr = true;
+      else if (c === "{") { depth++; started = true; }
+      else if (c === "}" && started && --depth === 0) { scanned++; return true; }
+    }
+    return false;
   };
   try {
     for await (const part of resp.body) {
@@ -218,16 +240,28 @@ async function callOllama({ prompt, imageBuffer, imageBuffers }) {
       const lines = buffered.split("\n");
       buffered = lines.pop();
       lines.forEach(take);
+      if (jsonDone()) { ctrl.abort(); break; }
     }
-    take(buffered);
+    if (!timeout.aborted) take(buffered);
   } catch (e) {
+    if (timeout.aborted && !why) { finish(); return extractJson(text); }   // we stopped it: the answer was complete
+    finish();
     if (timeout.aborted) throw tooSlow();
     if (e.code === "upstream_error") throw e;
     const err = new Error("Lost the connection to Ollama while it was writing. Try again.");
     err.code = "ollama_unreachable";
     throw err;
   }
+  finish();
   return extractJson(text);
+}
+
+// Room for the prompt plus a long answer, without asking for more memory than needed —
+// on an 8 GB GPU an oversized context pushes part of the model onto the CPU and makes it much slower.
+function contextFor(prompt) {
+  const promptTokens = Math.ceil(String(prompt || "").length / 3.2);
+  const want = Math.ceil((promptTokens + 3500) / 1024) * 1024;
+  return Math.min(Math.max(want, 4096), OLLAMA_NUM_CTX);
 }
 
 app.post("/api/ai/parse-text", async (req, res) => {

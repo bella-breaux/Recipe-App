@@ -841,10 +841,22 @@ wireDropzone("pdfDropzone","pdfInput","pdfDropzoneLabel");
 wireDropzone("videoDropzone","videoInput","videoDropzoneLabel");
 
 function setStatus(html){ document.getElementById("parseStatus").innerHTML = html; }
+let importStartedAt = 0;
 function statusLoading(msg){
-  if(!editingRecipeId) setImportState("busy");
-  setStatus(`<div class="status-line"><div class="spinner"></div>${escapeHtml(msg)}</div>`);
+  if(!editingRecipeId){
+    if(importState !== "busy") importStartedAt = Date.now();
+    setImportState("busy");
+  }
+  setStatus(`<div class="status-line"><div class="spinner"></div><span>${escapeHtml(msg)} <span class="elapsed"></span></span></div>`);
+  tickElapsed();
 }
+// Long recipes can take a few minutes on a laptop GPU — show how long it's been so it's clearly still working.
+function tickElapsed(){
+  const secs = Math.round((Date.now() - importStartedAt) / 1000);
+  const text = importState === "busy" && secs >= 15 ? "(" + Math.floor(secs / 60) + ":" + String(secs % 60).padStart(2, "0") + ")" : "";
+  document.querySelectorAll(".elapsed").forEach(el=>{ el.textContent = text; });
+}
+setInterval(tickElapsed, 1000);
 function statusError(msg){
   if(importState === "busy") setImportState(addWindowOpen() ? "idle" : "failed");
   setStatus(`<div class="error-line">${escapeHtml(msg)}</div>`);
@@ -862,7 +874,7 @@ function renderImportPill(){
   if(!show) return;
   pill.dataset.state = importState;
   pill.innerHTML = importState === "busy"
-    ? '<span class="spinner"></span><span>Organizing your recipe… you can keep browsing.</span>'
+    ? '<span class="spinner"></span><span>Organizing your recipe… you can keep browsing. <span class="elapsed"></span></span>'
     : importState === "ready"
       ? '<span>✓ Your recipe is ready to review</span><b>Open</b>'
       : '<span>Couldn\'t organize that recipe</span><b>See why</b>';
