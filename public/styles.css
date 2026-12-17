@@ -556,3 +556,12 @@
     .q-item{flex-wrap:wrap;}
     .q-actions{width:100%; justify-content:flex-end;}
   }
+
+  /* Bar shown while an import runs with the Add window closed */
+  .import-pill{position:fixed; left:50%; bottom:22px; transform:translateX(-50%); z-index:60; display:flex; align-items:center; gap:10px;
+    max-width:calc(100vw - 32px); padding:12px 18px; border-radius:999px; border:1.5px solid var(--rose-line); background:var(--card);
+    color:var(--ink); font:inherit; font-size:14px; font-weight:700; box-shadow:0 10px 30px rgba(120,40,70,0.18); cursor:pointer;}
+  .import-pill .spinner{width:15px; height:15px; border-width:2px; flex:none;}
+  .import-pill b{color:var(--rose-deep); white-space:nowrap;}
+  .import-pill[data-state="ready"]{background:var(--sage); color:var(--sage-ink); border-color:transparent;}
+  .import-pill[data-state="failed"]{background:rgba(200,92,126,0.15); color:#a83b52;}

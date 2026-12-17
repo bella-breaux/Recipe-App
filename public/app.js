@@ -754,10 +754,14 @@ function convertTempText(text, target){
 }
 
 // ---------- Add modal ----------
-document.getElementById("openAddBtn").addEventListener("click", ()=>{
-  resetAddModal();
+document.getElementById("openAddBtn").addEventListener("click", openAddWindow);
+function openAddWindow(){
+  // An import still running or finished-but-unsaved comes back as you left it instead of being wiped.
+  if(importState === "idle") resetAddModal();
+  else if(importState === "failed") importState = "idle";
   document.getElementById("addOverlay").classList.remove("hidden");
-});
+  renderImportPill();
+}
 document.getElementById("closeAddBtn").addEventListener("click", ()=>{
   document.getElementById("addOverlay").classList.add("hidden");
 });
@@ -796,11 +800,18 @@ function resetAddModal(){
   pendingImageBlob = null;
   pendingRemoteImageUrl = null;
   editingRecipeId = null;
+  importState = "idle";
   fillCategorySelect();
 }
 function startEditRecipe(id){
   const r = recipes.find(x=>x.id===id);
   if(!r) return;
+  if(importState === "busy" || importState === "ready"){
+    alert(importState === "busy"
+      ? "A recipe is still being organized. Edit this one once it's done (watch the bar at the bottom)."
+      : "You have an imported recipe waiting for review. Save it or press Start over first, then edit this one.");
+    return;
+  }
   closeDetail();
   resetAddModal();
   editingRecipeId = id;
@@ -830,8 +841,35 @@ wireDropzone("pdfDropzone","pdfInput","pdfDropzoneLabel");
 wireDropzone("videoDropzone","videoInput","videoDropzoneLabel");
 
 function setStatus(html){ document.getElementById("parseStatus").innerHTML = html; }
-function statusLoading(msg){ setStatus(`<div class="status-line"><div class="spinner"></div>${escapeHtml(msg)}</div>`); }
-function statusError(msg){ setStatus(`<div class="error-line">${escapeHtml(msg)}</div>`); }
+function statusLoading(msg){
+  if(!editingRecipeId) setImportState("busy");
+  setStatus(`<div class="status-line"><div class="spinner"></div>${escapeHtml(msg)}</div>`);
+}
+function statusError(msg){
+  if(importState === "busy") setImportState(addWindowOpen() ? "idle" : "failed");
+  setStatus(`<div class="error-line">${escapeHtml(msg)}</div>`);
+}
+
+// ----- Imports keep going when the Add window is closed -----
+// idle → busy (AI working) → ready (preview waiting for you) or failed. A small bar at the bottom shows it.
+let importState = "idle";
+function addWindowOpen(){ return !document.getElementById("addOverlay").classList.contains("hidden"); }
+function setImportState(st){ importState = st; renderImportPill(); }
+function renderImportPill(){
+  const pill = document.getElementById("importPill");
+  const show = importState !== "idle" && !addWindowOpen();
+  pill.classList.toggle("hidden", !show);
+  if(!show) return;
+  pill.dataset.state = importState;
+  pill.innerHTML = importState === "busy"
+    ? '<span class="spinner"></span><span>Organizing your recipe… you can keep browsing.</span>'
+    : importState === "ready"
+      ? '<span>✓ Your recipe is ready to review</span><b>Open</b>'
+      : '<span>Couldn\'t organize that recipe</span><b>See why</b>';
+}
+document.getElementById("importPill").addEventListener("click", openAddWindow);
+// Any way the window closes (✕, clicking outside, Esc, saving) updates the bar.
+new MutationObserver(renderImportPill).observe(document.getElementById("addOverlay"), { attributes:true, attributeFilter:["class"] });
 
 // ---------- PDF text + thumbnail extraction ----------
 // Rebuild the page's lines from the PDF's text pieces, in reading order (top to bottom, left to right).
@@ -966,6 +1004,7 @@ document.getElementById("parsePhotoBtn").addEventListener("click", async ()=>{
 });
 
 function renderDishGuess(data, originalFile){
+  if(importState === "busy") setImportState("ready");   // waiting on you to pick what to do
   const q = encodeURIComponent((data.suggestedSearch || data.dishGuess || "") + " recipe");
   setStatus(`<div class="status-line" style="flex-direction:column; align-items:flex-start; gap:10px;">
     <div>No recipe text found in that photo — looks like <strong>${escapeHtml(data.dishGuess||"a dish")}</strong>.</div>
@@ -1181,6 +1220,7 @@ document.getElementById("estimateCalBtn").addEventListener("click", async ()=>{
 });
 
 function showPreview(recipe){
+  if(!editingRecipeId && importState === "busy") setImportState("ready");
   fillCategorySelect();
   removedPhotoPaths = [];
   const editing = editingRecipeId ? recipes.find(x=>x.id===editingRecipeId) : null;
@@ -1363,6 +1403,7 @@ document.getElementById("cancelPreviewBtn").addEventListener("click", ()=>{
   document.getElementById("previewForm").classList.add("hidden");
   pendingImageBlob = null;
   pendingRemoteImageUrl = null;
+  setImportState("idle");
 });
 
 document.getElementById("saveRecipeBtn").addEventListener("click", saveRecipe);
@@ -1454,8 +1495,9 @@ async function saveRecipe(){
       const parentId = document.getElementById("useInPicker").value;
       if(parentId) await attachAsComponent(parentId, id);
     }
-    document.getElementById("addOverlay").classList.add("hidden");
     editingRecipeId = null;
+    importState = "idle";
+    document.getElementById("addOverlay").classList.add("hidden");
     renderTabs(); renderGrid();
   }catch(e){
     statusError("Couldn't save that recipe — " + ((e && e.message) ? e.message : "try again."));
@@ -2249,6 +2291,7 @@ async function enqueueImport(row, photo, btn){
     const { error } = await sb.from("import_queue").insert({ ...row, photo_path: photoPath });
     if(error) throw error;
     resetAddModal();
+    renderImportPill();
     setStatus(`<div class="status-line" style="flex-wrap:wrap;">✓ Saved to your queue. It'll be organized and added to your box the next time the Recipe Box is open on your laptop. <button type="button" class="link-btn" id="statusOpenQueue">View queue</button></div>`);
     document.getElementById("parseStatus").scrollIntoView({ behavior:"smooth", block:"nearest" });
     refreshQueue();
