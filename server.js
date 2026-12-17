@@ -721,8 +721,103 @@ function tidyRecipe(r, sourceText) {
     r.ingredients.forEach(i => { if (i && typeof i === "object" && i.section === undefined) i.estimated = !!i.estimated && typeof i.quantity === "number"; });
   }
   if (Array.isArray(r.instructions)) r.instructions = tidySections(r.instructions, true);
+  fixAmountsFromSource(r, sourceText);
   if (sourceText) { applySourceSections(r, sourceText); addPanSizes(r, sourceText); }
   return r;
+}
+// ----- Amounts straight from the recipe text -----
+// The AI sometimes writes units as words ("teaspoon"), drops them, or loses an ingredient's name.
+// When the original ingredient lines are available, quantity/unit/name are read from them instead.
+const UNIT_SYNONYMS = [
+  [/^(cups?|c)$/i, "cup"],
+  [/^(tablespoons?|tbsps?|tbs|tbl|T)$/, "tbsp"], [/^(tablespoons?|tbsps?|tbs|tbl)$/i, "tbsp"],
+  [/^(teaspoons?|tsps?|t)$/, "tsp"], [/^(teaspoons?|tsps?)$/i, "tsp"],
+  [/^(fluid ounces?|fl\.? ?oz\.?|fl_oz)$/i, "fl_oz"],
+  [/^(ounces?|oz\.?)$/i, "oz"], [/^(pounds?|lbs?\.?)$/i, "lb"],
+  [/^(grams?|g)$/i, "g"], [/^(kilograms?|kgs?)$/i, "kg"],
+  [/^(milliliters?|millilitres?|ml)$/i, "ml"], [/^(liters?|litres?|l)$/i, "l"],
+  [/^(pinch(es)?)$/i, "pinch"], [/^count$/i, "count"]
+];
+function normUnit(u) {
+  if (u === null || u === undefined) return null;
+  const t = String(u).trim();
+  if (!t) return null;
+  for (const [re, unit] of UNIT_SYNONYMS) if (re.test(t)) return unit;
+  return null;
+}
+function parseAmount(str) {
+  // "2", "1/2", "1 1/2", "2 & 3/4", "2 and 3/4", "1½", "0.5"
+  const simple = String(str).match(/^\s*(\d+)\/(\d+)(?![\d.])/);
+  if (simple) return { value: +simple[2] ? +simple[1] / +simple[2] : null, length: simple[0].length };
+  const m = String(str).match(/^\s*(\d+(?:\.\d+)?)?\s*(?:(?:&|and|\+)\s*)?([½¼¾⅓⅔⅛⅜⅝⅞]|\d+\/\d+)?/);
+  if (!m || (!m[1] && !m[2])) return null;
+  let n = 0;
+  if (m[1] && m[2]) n = parseFloat(m[1]) + fracValue(m[2]);
+  else if (m[2]) n = fracValue(m[2]);
+  else n = parseFloat(m[1]);
+  return { value: n || null, length: m[0].length };
+}
+function fracValue(f) {
+  if (FRACTIONS[f] !== undefined) return FRACTIONS[f];
+  const [a, b] = f.split("/"); return +b ? +a / +b : 0;
+}
+function parseIngredientLine(line) {
+  let rest = String(line).replace(/^[-•*–\s]+/, "").trim();
+  const amt = parseAmount(rest);
+  let quantity = null, unit = null;
+  if (amt && amt.value) { quantity = Math.round(amt.value * 1000) / 1000; rest = rest.slice(amt.length).trim(); }
+  const um = rest.match(/^(fluid ounces?|fl\.? ?oz\.?|[A-Za-z]+\.?)(?=[\s(,]|$)/);
+  if (quantity !== null && um) {
+    const u = normUnit(um[1]);
+    if (u) { unit = u; rest = rest.slice(um[0].length).trim(); }
+  }
+  // "(360g)" after a unit is just the metric equivalent; without a unit ("1 can (14 oz) tomatoes") it's real information
+  if (unit) rest = rest.replace(/\(\s*[\d.,/ ]+\s*(g|kg|ml|mL|l|L|oz|lb|grams?|millilit(er|re)s?)\s*\)/g, "");
+  const name = rest
+    .replace(/^of\s+/i, "")
+    .replace(/\*+/g, "")
+    .replace(/\s{2,}/g, " ")
+    .replace(/^[,\s]+|[,\s]+$/g, "")
+    .trim();
+  return { quantity, unit, name };
+}
+function sourceIngredientLines(text) {
+  const lines = String(text || "").split(/\r?\n/).map(l => l.trim());
+  let start = lines.findIndex(l => /^ingredients\s*:?$/i.test(l));
+  let end = start < 0 ? -1 : lines.findIndex((l, i) => i > start && /^(instructions|directions|method|steps|preparation)\s*:?$/i.test(l));
+  const block = start < 0 ? lines : lines.slice(start + 1, end < 0 ? undefined : end);
+  return block
+    .filter(l => l && !/^https?:\/\//i.test(l) && !isGroupHeading(l) && parseAmount(l.replace(/^[-•*–\s]+/, "")))
+    .map(l => ({ text: l, words: wordsOf(l), qty: (parseAmount(l.replace(/^[-•*–\s]+/, "")) || {}).value, used: false }));
+}
+function fixAmountsFromSource(recipe, text) {
+  if (!recipe || !Array.isArray(recipe.ingredients)) return;
+  recipe.ingredients.forEach(i => { if (i && i.section === undefined) i.unit = normUnit(i.unit); });
+  if (!text) return;
+  const src = sourceIngredientLines(text);
+  if (!src.length) return;
+  let last = -1;
+  for (const ing of recipe.ingredients) {
+    if (!ing || ing.section !== undefined) continue;
+    let idx = -1;
+    const name = String(ing.name || "").trim();
+    if (wordsOf(name).length) {
+      for (const checkQty of [true, false]) {
+        idx = src.findIndex(l => !l.used && lineMatches(ing, l, checkQty));
+        if (idx >= 0) break;
+      }
+    } else {
+      // no name to match on: take the next unused line after the previous match, preferring the same amount
+      idx = src.findIndex((l, k) => k > last && !l.used && (typeof ing.quantity !== "number" || Math.abs((l.qty || 0) - ing.quantity) < 0.02));
+    }
+    if (idx < 0) continue;
+    src[idx].used = true; last = idx;
+    const p = parseIngredientLine(src[idx].text);
+    if (p.quantity !== null && (typeof ing.quantity !== "number" || p.unit !== ing.unit || Math.abs(ing.quantity - p.quantity) >= 0.02)) {
+      ing.quantity = p.quantity; ing.unit = p.unit; ing.estimated = false;
+    } else if (p.unit && !ing.unit) ing.unit = p.unit;
+    if (!name && p.name) ing.name = p.name;
+  }
 }
 function missingAmounts(recipe) {
   const ings = (recipe && Array.isArray(recipe.ingredients) ? recipe.ingredients : []).filter(i => i && i.section === undefined);
