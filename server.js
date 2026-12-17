@@ -13,6 +13,11 @@ const PORT = process.env.PORT || 3000;
 const OLLAMA_URL = (process.env.OLLAMA_URL || "http://localhost:11434").replace(/\/$/, "");
 const OLLAMA_MODEL = process.env.OLLAMA_MODEL || "qwen3:8b";
 const OLLAMA_VISION_MODEL = process.env.OLLAMA_VISION_MODEL || "";
+// How much the model can "hold in mind" at once (prompt + answer). Ollama's default on an 8 GB GPU is only 4096,
+// which a long recipe or PDF overflows — the model then forgets its instructions and rambles until it times out.
+const OLLAMA_NUM_CTX = parseInt(process.env.OLLAMA_NUM_CTX, 10) || 8192;
+// Stop a reply that's still going after this long (a normal recipe takes well under a minute).
+const OLLAMA_TIMEOUT_MS = (parseInt(process.env.OLLAMA_TIMEOUT_SECONDS, 10) || 240) * 1000;
 // USDA FoodData Central key for calorie lookups. Free key: https://fdc.nal.usda.gov/api-key-signup
 // DEMO_KEY works for testing but only allows ~30 lookups an hour.
 const USDA_API_KEY = (process.env.USDA_API_KEY || "").trim();
@@ -144,30 +149,41 @@ async function callOllama({ prompt, imageBuffer, imageBuffers }) {
   const body = {
     model,
     prompt,
-    stream: false,
+    stream: true,   // streamed, so a slow reply isn't cut off by Node's 5-minute wait-for-headers limit
     format: "json",
-    options: { temperature: 0.2 }
+    options: { temperature: 0.2, num_ctx: OLLAMA_NUM_CTX, num_predict: 4096 }
   };
   if (!images) body.think = false;   // Qwen3 etc. "think" out loud first by default — slow and not needed here
   if (images) {
     body.images = images.map(b => b.toString("base64"));
-    if (images.length > 1) body.options.num_ctx = 12288;   // room for several frames
+    if (images.length > 1) body.options.num_ctx = Math.max(OLLAMA_NUM_CTX, 12288);   // room for several frames
   }
 
+  const timeout = AbortSignal.timeout(OLLAMA_TIMEOUT_MS);
+  const tooSlow = () => {
+    const err = new Error(
+      `The AI was still writing after ${Math.round(OLLAMA_TIMEOUT_MS / 1000)} seconds, so it was stopped. ` +
+      `Try again, or paste just the ingredients and steps if the recipe is very long.`
+    );
+    err.code = "ollama_timeout";
+    return err;
+  };
   let resp;
   try {
     resp = await fetch(OLLAMA_URL + "/api/generate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body)
+      body: JSON.stringify(body),
+      signal: timeout
     });
     if (resp.status === 400 && "think" in body) {   // model or Ollama version doesn't support the think switch
       delete body.think;
       resp = await fetch(OLLAMA_URL + "/api/generate", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: timeout
       });
     }
   } catch (e) {
+    if (timeout.aborted) throw tooSlow();
     const err = new Error(
       `Couldn't reach Ollama at ${OLLAMA_URL}. Make sure Ollama is running ("ollama serve") and OLLAMA_URL in .env is correct.`
     );
@@ -182,8 +198,36 @@ async function callOllama({ prompt, imageBuffer, imageBuffers }) {
     err.code = "upstream_error";
     throw err;
   }
-  const data = await resp.json();
-  return extractJson(data.response || "");
+  // Collect the streamed reply (one JSON object per line, each carrying a piece of the text).
+  let text = "", buffered = "";
+  const decoder = new TextDecoder();
+  const take = (line) => {
+    if (!line.trim()) return;
+    let chunk;
+    try { chunk = JSON.parse(line); } catch (e) { return; }
+    if (chunk.error) {
+      const err = new Error("Ollama stopped with an error: " + String(chunk.error).slice(0, 300));
+      err.code = "upstream_error";
+      throw err;
+    }
+    text += chunk.response || "";
+  };
+  try {
+    for await (const part of resp.body) {
+      buffered += decoder.decode(part, { stream: true });
+      const lines = buffered.split("\n");
+      buffered = lines.pop();
+      lines.forEach(take);
+    }
+    take(buffered);
+  } catch (e) {
+    if (timeout.aborted) throw tooSlow();
+    if (e.code === "upstream_error") throw e;
+    const err = new Error("Lost the connection to Ollama while it was writing. Try again.");
+    err.code = "ollama_unreachable";
+    throw err;
+  }
+  return extractJson(text);
 }
 
 app.post("/api/ai/parse-text", async (req, res) => {
