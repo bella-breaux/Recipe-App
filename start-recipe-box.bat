@@ -58,7 +58,8 @@ if not errorlevel 1 exit /b 0
 where ollama >nul 2>nul
 if errorlevel 1 goto no_ollama
 echo Ollama isn't running - starting it...
-start "Ollama" /min ollama serve
+rem Listen on this computer only, even if an OLLAMA_HOST setting points at an old Wi-Fi address.
+start "Ollama" /min cmd /c "set OLLAMA_HOST=127.0.0.1:11434&& ollama serve"
 set /a tries=0
 :wait_ollama
 timeout /t 1 /nobreak >nul
