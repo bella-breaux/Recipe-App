@@ -565,3 +565,8 @@
   .import-pill b{color:var(--rose-deep); white-space:nowrap;}
   .import-pill[data-state="ready"]{background:var(--sage); color:var(--sage-ink); border-color:transparent;}
   .import-pill[data-state="failed"]{background:rgba(200,92,126,0.15); color:#a83b52;}
+
+  /* Save / Start over stay visible at the bottom while you scroll a long recipe */
+  .sticky-actions{position:sticky; bottom:0; z-index:5; margin:8px -24px -26px; padding:12px 24px 16px;
+    background:var(--card); border-top:1.5px solid var(--rose-line); box-shadow:0 -10px 18px -12px rgba(64,35,52,0.25);}
+  @media (max-width:600px){ .sticky-actions{margin:8px -16px -22px; padding:10px 16px 14px;} }

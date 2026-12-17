@@ -1419,6 +1419,14 @@ document.getElementById("cancelPreviewBtn").addEventListener("click", ()=>{
 });
 
 document.getElementById("saveRecipeBtn").addEventListener("click", saveRecipe);
+// Ctrl+S / Cmd+S saves while the recipe form is open.
+document.addEventListener("keydown", (e)=>{
+  if((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && addWindowOpen()
+     && !document.getElementById("previewForm").classList.contains("hidden")){
+    e.preventDefault();
+    if(!document.getElementById("saveRecipeBtn").disabled) saveRecipe();
+  }
+});
 
 function readRecipeForm(){
   const ingredients = Array.from(document.querySelectorAll("#ingRows > div")).map(row=>{
